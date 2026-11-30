@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}eTIMS Demo{% endblock %} · {{ company.name }}</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230b7f8c'/><text x='16' y='21' font-size='12' font-family='sans-serif' font-weight='700' fill='white' text-anchor='middle'>D%26S</text></svg>">
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+</head>
+<body>
+<aside class="sidebar">
+  <div class="brand">
+    <div class="logo">D&amp;S</div>
+    <div><div class="brand-name">{{ company.name }}</div><div class="brand-sub">eTIMS Integration</div></div>
+  </div>
+  {% set path = request.url.path %}
+  <nav>
+    <a href="/" class="{{ 'active' if path == '/' }}">Dashboard</a>
+    <a href="/invoices/new" class="{{ 'active' if path == '/invoices/new' }}">New invoice</a>
+    <a href="/invoices" class="{{ 'active' if path.startswith('/invoices') and path != '/invoices/new' }}">
+      Invoices {% if nav_queued %}<span class="pill warn">{{ nav_queued }} queued</span>{% endif %}</a>
+    <a href="/customers" class="{{ 'active' if path.startswith('/customers') }}">Customers</a>
+    <a href="/items" class="{{ 'active' if path.startswith('/items') }}">Items</a>
+    <a href="/branches" class="{{ 'active' if path.startswith('/branches') }}">Branches &amp; devices</a>
+    <a href="/api-log" class="{{ 'active' if path.startswith('/api-log') }}">KRA API log</a>
+    <div class="nav-group">Documentation</div>
+    <a href="/docs/architecture" class="{{ 'active' if path.startswith('/docs/architecture') }}">Architecture &amp; docs</a>
+    <a href="/docs/interview" class="{{ 'active' if path.startswith('/docs/interview') }}">Interview prep</a>
+    <a href="/kra/docs" target="_blank" rel="noopener">Mock KRA API (Swagger) ↗</a>
+  </nav>
+  <div class="kra-status {{ 'down' if outage else 'up' }}">
+    <span class="dot"></span>{{ 'KRA unreachable (simulated)' if outage else 'KRA eTIMS online' }}
+    <div class="endpoint">{{ kra_base_url }}</div>
+  </div>
+</aside>
+<main>
+  {% if msg %}<div class="flash {{ kind }}">{{ msg }}</div>{% endif %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

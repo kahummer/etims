@@ -1,0 +1,412 @@
+{% extends "base.html" %}
+{% block title %}Interview prep{% endblock %}
+{% block content %}
+<div class="docs">
+<header class="page-head">
+  <div>
+    <h1>Interview prep: Tax Systems Integration Developer</h1>
+    <p class="lede">Likely questions for the Davis &amp; Shirtliff role (BrighterMonday listing, Nairobi), grouped by
+      the job requirements. Open a question to see what the interviewer is probing for and answer pointers, with links
+      to this demo where it shows the point.</p>
+  </div>
+</header>
+
+<ul class="toc">
+  <li><a href="#role">The role</a></li>
+  <li><a href="#pitch">2-minute demo pitch</a></li>
+  <li><a href="#tax-auth">Revenue authority integrations</a></li>
+  <li><a href="#apis">APIs &amp; web services</a></li>
+  <li><a href="#monitoring">Monitoring &amp; troubleshooting</a></li>
+  <li><a href="#sql">SQL</a></li>
+  <li><a href="#erp">ERP / Business Central</a></li>
+  <li><a href="#code">Languages &amp; design</a></li>
+  <li><a href="#people">Stakeholders &amp; behaviour</a></li>
+  <li><a href="#ask">Questions to ask them</a></li>
+</ul>
+
+<section class="card" id="role">
+  <h2>What the listing asks for</h2>
+  <table class="table req-map">
+    <thead><tr><th>Requirement</th><th>Where this demo shows it</th></tr></thead>
+    <tbody>
+      <tr><td>Integrate ERP/business systems with Revenue Authority platforms</td><td>The whole app: ERP records → OSCU payloads → KRA (<a href="/docs/architecture#context">system context</a>)</td></tr>
+      <tr><td>Build and maintain APIs, web services and middleware</td><td><code>etims_client.py</code>, <code>services.py</code>, mock OSCU API at <a href="/kra/docs" target="_blank" rel="noopener">/kra/docs</a></td></tr>
+      <tr><td>Monitor transmission of invoices, credit notes and other statutory transactions</td><td>Dashboard queued/rejected counts, status badges, <a href="/api-log">KRA API log</a></td></tr>
+      <tr><td>Troubleshoot transmission failures and validation errors</td><td>Retry vs reject split, outage simulation, KRA error messages on the invoice (<a href="/docs/architecture#errors">failure handling</a>)</td></tr>
+      <tr><td>Work with Revenue Authority teams on new requirements and regulatory changes</td><td>Isolated client and code tables; "check against the spec" list in the README</td></tr>
+      <tr><td>Monitoring and alerting to prevent failures</td><td>Proposed production design (<a href="/docs/architecture#production">section 11</a>)</td></tr>
+      <tr><td>Hands-on EFRIS / eTIMS / ZRA Smart Invoice / EBM experience (distinct advantage)</td><td>eTIMS OSCU flow end to end; country-adapter design</td></tr>
+      <tr><td>REST/SOAP, SQL, C#/.NET/Java/Python/JS, 2–5 years</td><td>Python/FastAPI REST, SQLite schema, JS on the invoice form</td></tr>
+      <tr><td>Dynamics 365 Business Central / NAV (added advantage)</td><td>Not in the demo; see the ERP questions below for how you'd hook into posting</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="card" id="pitch">
+  <h2>2-minute demo pitch</h2>
+  <ol>
+    <li><b>Problem:</b> every sale must be validated by KRA before the invoice is valid, and the ERP must keep trading when KRA is slow or down.</li>
+    <li><b>Setup:</b> initialise a branch device (KRA issues a <code>cmcKey</code>), register items, verify a buyer PIN.</li>
+    <li><b>Happy path:</b> raise a mixed-VAT invoice; KRA validates and signs it; print it with the CU number and a QR code that opens KRA's checker.</li>
+    <li><b>Failure path:</b> simulate an outage; the invoice queues with its number reserved and a watermark; restore KRA and the worker resends it with the same number.</li>
+    <li><b>Corrections:</b> credit note referencing the original invoice; over-crediting is refused.</li>
+    <li><b>Audit:</b> every request and response is in the API log.</li>
+    <li><b>Production:</b> outbox in the ERP transaction, separate workers, key vault, alerts on queue age and rejection rate, country adapters.</li>
+  </ol>
+</section>
+
+<!-- ======================================================================= -->
+<section class="card qa" id="tax-auth">
+  <h2>Revenue authority integrations</h2>
+
+  <details><summary>Walk me through how an invoice gets from the ERP to KRA eTIMS. <span class="lvl core">core</span></summary>
+    <p class="probe">Probing: do you understand the end-to-end flow, not just one API call?</p>
+    <div class="ans"><ul>
+      <li>One-off setup: device initialisation per branch (<code>selectInitOsdcInfo</code> → <code>cmcKey</code>), item registration (<code>saveItem</code>), code tables.</li>
+      <li>Per sale: ERP posts the document → middleware maps it to the sales payload (header, per-tax-type totals, item list) → <code>saveTrnsSalesOsdc</code> with <code>tin</code>/<code>bhfId</code>/<code>cmcKey</code> headers.</li>
+      <li>KRA returns receipt number, signature, internal data, CU ID; these go back onto the ERP document and the printed invoice with a QR code.</li>
+      <li>Show the <a href="/docs/architecture#sequence">sequence diagram</a>.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>What's the difference between OSCU and VSCU, and which would you choose for us? <span class="lvl core">core</span></summary>
+    <p class="probe">Probing: knowledge of eTIMS integration options and the trade-offs.</p>
+    <div class="ans"><ul>
+      <li>OSCU: each transaction goes online to KRA in real time; simpler, but depends on connectivity at the moment of sale.</li>
+      <li>VSCU: a virtual control unit the taxpayer runs on its own server; handles high volumes and short outages better, but is one more component to host and patch.</li>
+      <li>For a multi-branch distributor with an ERP and steady volumes, discuss volume, branch connectivity and who supports the component. Ask what they use today.</li>
+      <li>Check the current KRA guidance; options and certification rules change.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>Why does eTIMS matter to the business, beyond "it's the law"? <span class="lvl core">core</span></summary>
+    <p class="probe">Probing: business awareness.</p>
+    <div class="ans"><ul>
+      <li>Since the Finance Act 2023, buyers need eTIMS-validated invoices to deduct expenses, so B2B customers will demand valid invoices. Invalid ones cost sales.</li>
+      <li>Input VAT claims depend on matching invoices in KRA's system.</li>
+      <li>Penalties for issuing invalid invoices, and KRA data-matching with returns.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>What happens to sales when KRA's API is down? <span class="lvl core">core</span></summary>
+    <p class="probe">Probing: resilience thinking; the most important design question for this job.</p>
+    <div class="ans"><ul>
+      <li>Never block trading: reserve the invoice number, store the exact payload, mark it queued, print a provisional copy.</li>
+      <li>Retry with backoff, in order, resending the identical payload so KRA can treat it as idempotent.</li>
+      <li>Alert when the oldest queued document passes a threshold; know KRA's rules on how late a sale may be transmitted.</li>
+      <li>Demo: <i>Simulate KRA outage</i> on the dashboard.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>A customer says the QR code on our invoice shows "not found" on KRA's checker. How do you investigate? <span class="lvl core">core</span></summary>
+    <p class="probe">Probing: structured troubleshooting with real artefacts.</p>
+    <div class="ans"><ul>
+      <li>Find the document; check its status. Was it actually validated, or printed while queued?</li>
+      <li>Check the API log: request, response, <code>rcptSign</code>. Was the QR built from the right PIN, branch and signature?</li>
+      <li>Check environment: sandbox vs production URLs (a sandbox-signed invoice won't verify in production).</li>
+      <li>If KRA accepted it but the checker fails, raise it with KRA support with the request ID, timestamps and payload.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>How do credit notes work in eTIMS? <span class="lvl core">core</span></summary>
+    <p class="probe">Probing: statutory document types beyond invoices.</p>
+    <div class="ans"><ul>
+      <li>A separate document with <code>rcptTyCd = R</code>, referencing the original invoice (<code>orgInvcNo</code>) and a refund reason code.</li>
+      <li>Never edit a validated invoice. Credit what's wrong, then reissue if needed.</li>
+      <li>Guard against crediting more than was sold, per line. Demo: <i>Issue credit note</i> on any validated invoice.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>How is VAT calculated on a line, and why do totals get rejected for a one-cent difference? <span class="lvl deep">deep</span></summary>
+    <p class="probe">Probing: precision and rounding discipline.</p>
+    <div class="ans"><ul>
+      <li>VAT-inclusive prices: tax = amount × rate ÷ (100 + rate), rounded per line; header totals = sum of rounded lines.</li>
+      <li>Use decimal types, never floats. Rounding at the header instead of per line causes mismatches.</li>
+      <li>Discounts are applied before tax. Mixed tax types (A–E) are totalled separately. See <a href="/docs/architecture#tax">tax maths</a>.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>Have you worked with EFRIS, ZRA Smart Invoice or RRA EBM? How do they differ from eTIMS? <span class="lvl deep">deep</span></summary>
+    <p class="probe">Probing: the "distinct advantage" in the listing. Davis &amp; Shirtliff operates in several of these countries.</p>
+    <div class="ans"><ul>
+      <li>Be honest about what you've used. Show you understand the shared shape: register device, register goods, submit invoice or credit note, get a fiscal number and signature or QR back.</li>
+      <li>ZRA Smart Invoice and RRA EBM have a data model very close to eTIMS (branch IDs, result-code envelope, item and stock endpoints). EFRIS (Uganda) uses its own envelope with interface codes, encryption and its own goods and stock rules.</li>
+      <li>Design answer: one core document model plus per-country adapters for mapping, auth and code tables.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>Besides sales, what else does eTIMS expect from a full integration? <span class="lvl deep">deep</span></summary>
+    <p class="probe">Probing: whether you know the scope is bigger than invoices.</p>
+    <div class="ans"><ul>
+      <li>Purchases: fetch supplier invoices issued to you and confirm them.</li>
+      <li>Stock movements and stock master, imports, item and code-list sync.</li>
+      <li>Branch users and insurance where relevant. Reverse invoicing for purchases from unregistered suppliers.</li>
+      <li>The README lists these as not implemented in the demo.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>KRA announces a change: a new field becomes mandatory next month. How do you handle it? <span class="lvl core">core</span></summary>
+    <p class="probe">Probing: change management for regulatory updates.</p>
+    <div class="ans"><ul>
+      <li>Read the spec, confirm details with KRA's technical team, test in the sandbox.</li>
+      <li>Find the field's source in the ERP; fix master data gaps early (a report of records missing it).</li>
+      <li>Keep mapping in one module, add tests with real sample payloads, release with a feature flag before the deadline, monitor rejections after go-live.</li>
+    </ul></div>
+  </details>
+</section>
+
+<!-- ======================================================================= -->
+<section class="card qa" id="apis">
+  <h2>APIs, REST/SOAP and middleware</h2>
+
+  <details><summary>How do you make sure a retried request doesn't create a duplicate invoice? <span class="lvl core">core</span></summary>
+    <p class="probe">Probing: idempotency, the classic integration question.</p>
+    <div class="ans"><ul>
+      <li>Assign the business key (invoice number) before sending and commit it. Store the exact payload and resend it unchanged.</li>
+      <li>The receiver dedupes on that key: same key + same content → return the original result; same key + different content → error.</li>
+      <li>Where APIs support it, an idempotency key header. In the mock: resending an identical invoice returns the original receipt; a changed one is rejected.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>Which errors do you retry and which don't you? <span class="lvl core">core</span></summary>
+    <div class="ans"><ul>
+      <li>Retry: timeouts, connection errors, HTTP 5xx, 429 rate limits (respect <code>Retry-After</code>).</li>
+      <li>Don't retry: validation errors (4xx or business result codes). They need a data fix, so retrying only adds noise.</li>
+      <li>Exponential backoff with jitter, a cap, then a dead-letter queue and an alert. See <code>KRAUnavailable</code> vs <code>KRARejected</code>.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>REST vs SOAP: when have you used each, and what's different in practice? <span class="lvl core">core</span></summary>
+    <div class="ans"><ul>
+      <li>SOAP: XML envelope, WSDL contract, WS-Security, often used by older ERPs (NAV web services) and some government systems. Generate clients from the WSDL.</li>
+      <li>REST: resources over HTTP verbs, usually JSON, OpenAPI for contracts, lighter tooling.</li>
+      <li>eTIMS calls are JSON over HTTP POST, RPC-style rather than strictly RESTful.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>How would you secure the integration? <span class="lvl core">core</span></summary>
+    <div class="ans"><ul>
+      <li>TLS everywhere; secrets (<code>cmcKey</code>, API keys) in a vault, never in code or logs. The demo masks the key in the API log.</li>
+      <li>Least-privilege service accounts; network allow-lists to the tax authority endpoints.</li>
+      <li>Audit trail of who resent or changed what. Protect the API log: it contains customer and pricing data.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>Design middleware between our ERP and the tax authority. What components does it need? <span class="lvl deep">deep</span></summary>
+    <p class="probe">Probing: system design. Draw the <a href="/docs/architecture#production">production diagram</a>.</p>
+    <div class="ans"><ul>
+      <li>Transactional outbox in the ERP so a posted document is always queued.</li>
+      <li>Mapper per country, sender workers with retries, a store for payloads and receipts, an audit log.</li>
+      <li>Monitoring: queue depth and age, rejection rate by code, latency, key errors. Reconciliation report.</li>
+      <li>Support UI to view, fix and resend.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>How do you test an integration when the sandbox is unreliable or you don't have access yet? <span class="lvl core">core</span></summary>
+    <div class="ans"><ul>
+      <li>Build a mock from the spec (this demo's <code>kra_mock.py</code>), including failure modes: timeouts, 5xx, validation errors, duplicates.</li>
+      <li>Contract tests with recorded sandbox payloads once access exists. Unit tests for tax maths with edge cases.</li>
+      <li>Run end-to-end tests in-process (<code>create_app(in_process_kra=True)</code>) so CI doesn't depend on KRA.</li>
+    </ul></div>
+  </details>
+</section>
+
+<!-- ======================================================================= -->
+<section class="card qa" id="monitoring">
+  <h2>Monitoring, alerting and troubleshooting</h2>
+
+  <details><summary>What would you monitor, and what would trigger an alert? <span class="lvl core">core</span></summary>
+    <p class="probe">Probing: the listing explicitly asks for proactive monitoring and alerting.</p>
+    <div class="ans"><ul>
+      <li>Age of the oldest unsent document (better than count alone), per branch.</li>
+      <li>Rejection rate and top rejection codes; sudden spikes usually mean a master-data or spec change.</li>
+      <li>KRA latency and error rate; authentication (key) errors per branch.</li>
+      <li>Daily reconciliation: posted in ERP vs validated by KRA. Any gap is an alert.</li>
+      <li>Alerts go to a named owner with a runbook link, not a shared inbox.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>Overnight 300 invoices failed. Walk me through your first hour. <span class="lvl core">core</span></summary>
+    <div class="ans"><ul>
+      <li>Triage: one cause or many? Group failures by result code, branch, endpoint and time.</li>
+      <li>Retryable (KRA outage) → confirm KRA is back, let the queue drain, watch it. Validation → find the common data issue.</li>
+      <li>Tell finance and branches what's affected and whether customers have invalid invoices.</li>
+      <li>Fix, resend, reconcile, then a short post-incident note and an alert that would have caught it sooner.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>KRA rejects an invoice with a message you don't understand. What do you do? <span class="lvl core">core</span></summary>
+    <div class="ans"><ul>
+      <li>Pull the exact request and response from the log. Compare with the spec and a known-good payload.</li>
+      <li>Reproduce in the sandbox with the same payload, changing one field at a time.</li>
+      <li>If still unclear, contact KRA's technical support with the payload, timestamps and result code. Document the answer for the next person.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>How would you reconcile what the ERP thinks was sent with what KRA actually has? <span class="lvl deep">deep</span></summary>
+    <div class="ans"><ul>
+      <li>Store KRA's receipt number and signature against every document.</li>
+      <li>Daily job: ERP documents for the day vs validated receipts; list missing, duplicated or amount-mismatched ones per branch.</li>
+      <li>Where the authority provides a query endpoint or portal export, compare against that too.</li>
+    </ul></div>
+  </details>
+</section>
+
+<!-- ======================================================================= -->
+<section class="card qa" id="sql">
+  <h2>SQL</h2>
+
+  <details><summary>Write a query for invoices stuck in the queue for more than 30 minutes, by branch. <span class="lvl core">core</span></summary>
+    <div class="ans">
+<pre class="json">SELECT bhf_id, COUNT(*) AS stuck, MIN(created_at) AS oldest
+FROM invoices
+WHERE status = 'QUEUED'
+  AND created_at &lt; datetime('now', 'localtime', '-30 minutes')
+GROUP BY bhf_id
+ORDER BY oldest;</pre>
+      <ul><li>In SQL Server: <code>created_at &lt; DATEADD(minute, -30, SYSDATETIME())</code>. Mention an index on <code>(status, created_at)</code>.</li></ul>
+    </div>
+  </details>
+
+  <details><summary>Find invoices whose header total doesn't match the sum of their lines. <span class="lvl core">core</span></summary>
+    <div class="ans">
+<pre class="json">SELECT i.id, i.trd_invc_no, i.tot_amt, SUM(l.tot_amt) AS lines_total
+FROM invoices i
+JOIN invoice_lines l ON l.invoice_id = i.id
+GROUP BY i.id, i.trd_invc_no, i.tot_amt
+HAVING ROUND(i.tot_amt - SUM(l.tot_amt), 2) &lt;&gt; 0;</pre>
+    </div>
+  </details>
+
+  <details><summary>Top rejection reasons in the last 7 days. <span class="lvl core">core</span></summary>
+    <div class="ans">
+<pre class="json">SELECT result_cd, result_msg, COUNT(*) AS n
+FROM api_log
+WHERE result_cd IS NOT NULL AND result_cd &lt;&gt; '000'
+  AND ts &gt;= datetime('now', 'localtime', '-7 days')
+GROUP BY result_cd, result_msg
+ORDER BY n DESC;</pre>
+    </div>
+  </details>
+
+  <details><summary>How do you allocate invoice numbers safely when several processes post at once? <span class="lvl deep">deep</span></summary>
+    <div class="ans"><ul>
+      <li>Allocate inside the same transaction as the insert, with a row lock on the counter (<code>UPDATE … SET n = n + 1 OUTPUT/RETURNING</code>) or a database sequence.</li>
+      <li>Back it with a unique constraint on <code>(branch, number)</code>, as in this schema.</li>
+      <li>Gaps may be a compliance issue; don't consume a number unless the document is persisted.</li>
+    </ul></div>
+  </details>
+</section>
+
+<!-- ======================================================================= -->
+<section class="card qa" id="erp">
+  <h2>ERP: Dynamics 365 Business Central / NAV</h2>
+
+  <details><summary>How would you hook eTIMS into Business Central posting? <span class="lvl core">core</span></summary>
+    <p class="probe">Probing: the "added advantage" in the listing.</p>
+    <div class="ans"><ul>
+      <li>A per-tenant or AppSource AL extension, not base-app modifications.</li>
+      <li>Event subscribers on sales posting (Codeunit 80 "Sales-Post", e.g. <code>OnBeforePostSalesDoc</code> to validate, <code>OnAfterPostSalesDoc</code> to enqueue).</li>
+      <li>Write to an outbox table in the posting transaction; a Job Queue entry or external service sends it. Don't make HTTP calls inside the posting transaction.</li>
+      <li>Store the receipt fields on the posted invoice and credit memo, and add them to the report layout with the QR code.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>Call KRA directly from AL, or through external middleware? <span class="lvl deep">deep</span></summary>
+    <div class="ans"><ul>
+      <li>AL <code>HttpClient</code> works and keeps everything in BC, but retries, monitoring and multi-country logic get awkward there.</li>
+      <li>External middleware (.NET/Python service) suits several ERPs and countries, better observability and independent deployment. BC talks to it through its API pages or OData.</li>
+      <li>A common middle ground: BC owns the outbox and receipt fields; middleware owns transmission.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>Where does the tax data come from in the ERP, and what goes wrong with it? <span class="lvl core">core</span></summary>
+    <div class="ans"><ul>
+      <li>Item master (classification code, unit codes, tax type), VAT posting setup, customer PIN, branch/location mapping to <code>bhfId</code>.</li>
+      <li>Common failures: missing or wrong item classification, wrong VAT group, invalid customer PIN, unit of measure not mapped. Validate before posting, not after.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>How do you expose ERP data to an external service in BC and NAV? <span class="lvl core">core</span></summary>
+    <div class="ans"><ul>
+      <li>BC: API pages (OData v4, REST) with OAuth via Entra ID; custom API pages for the outbox.</li>
+      <li>NAV (older): SOAP and OData web services published from pages or codeunits, often with Windows or NavUserPassword auth.</li>
+    </ul></div>
+  </details>
+</section>
+
+<!-- ======================================================================= -->
+<section class="card qa" id="code">
+  <h2>Languages, code and design</h2>
+
+  <details><summary>Why use decimal types for money? Show me in your language of choice. <span class="lvl core">core</span></summary>
+    <div class="ans"><ul>
+      <li>Binary floats can't represent 0.1 exactly; sums drift by cents and the tax authority rejects the invoice.</li>
+      <li>C# <code>decimal</code>, Java <code>BigDecimal</code> with explicit <code>RoundingMode.HALF_UP</code>, Python <code>Decimal</code> (see <code>tax.py</code>). In JS, integer cents or a decimal library.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>In C#/.NET, how would you build the client? <span class="lvl core">core</span></summary>
+    <div class="ans"><ul>
+      <li><code>IHttpClientFactory</code> with a typed client; Polly (or .NET resilience handlers) for retry with backoff and circuit breaker on transient errors only.</li>
+      <li><code>System.Text.Json</code> DTOs matching the spec's field names; a background <code>IHostedService</code> or worker for the queue.</li>
+      <li>Structured logging (Serilog), with correlation IDs per document.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>How is this demo tested? <span class="lvl core">core</span></summary>
+    <div class="ans"><ul>
+      <li>Unit tests for tax maths and an end-to-end flow test that drives the web routes against the mock in-process: device init once, item registration, invoice validation, credit note limits, outage queueing and recovery.</li>
+      <li>Run: <code>.venv/bin/python -m pytest</code>.</li>
+    </ul></div>
+  </details>
+
+  <details><summary>What would you change in this demo before production? <span class="lvl deep">deep</span></summary>
+    <p class="probe">Probing: self-awareness. Have a ready list.</p>
+    <div class="ans"><ul>
+      <li>Real database, separate worker, key vault, login and roles, backoff and dead-letter, metrics and alerts, reconciliation.</li>
+      <li>Validate codes against the real <code>selectCodeList</code>; implement purchases and stock; sandbox certification.</li>
+      <li>See the <a href="/docs/architecture#production">gaps table</a>.</li>
+    </ul></div>
+  </details>
+</section>
+
+<!-- ======================================================================= -->
+<section class="card qa" id="people">
+  <h2>Stakeholders and behavioural</h2>
+
+  <details><summary>Tell me about an integration that failed in production and what you learned. <span class="lvl beh">behavioural</span></summary>
+    <div class="ans"><ul><li>Use STAR. Pick a real story with a measurable impact, your specific actions, and the monitoring or test you added afterwards.</li></ul></div>
+  </details>
+
+  <details><summary>Finance wants a workaround that isn't compliant because month-end is tomorrow. What do you do? <span class="lvl beh">behavioural</span></summary>
+    <div class="ans"><ul><li>Explain the risk plainly, offer a compliant alternative (e.g. prioritise the backlog, fix master data in bulk), and escalate the decision to the right owner rather than quietly bypassing controls.</li></ul></div>
+  </details>
+
+  <details><summary>How do you explain a KRA rejection to a non-technical accountant? <span class="lvl beh">behavioural</span></summary>
+    <div class="ans"><ul><li>Say what's wrong in business terms ("the item has no tax category"), what they need to do, and when the invoice will be valid. Avoid result codes and JSON.</li></ul></div>
+  </details>
+
+  <details><summary>How do you work with the Revenue Authority's technical team? <span class="lvl beh">behavioural</span></summary>
+    <div class="ans"><ul><li>Clear, reproducible tickets (payload, timestamps, environment, result code); keep a log of their answers; join their briefings on upcoming changes; test early in the sandbox.</li></ul></div>
+  </details>
+
+  <details><summary>Why this role, and why Davis &amp; Shirtliff? <span class="lvl beh">behavioural</span></summary>
+    <div class="ans"><ul><li>Link your experience to tax integration across several East African countries, and show you built this demo to understand the problem.</li></ul></div>
+  </details>
+</section>
+
+<section class="card" id="ask">
+  <h2>Questions to ask them</h2>
+  <ul>
+    <li>Which ERP and version runs today in each country, and is the eTIMS integration in-house, a certified third-party, or both?</li>
+    <li>OSCU or VSCU in Kenya? How do you handle outages at branches today?</li>
+    <li>Which other countries are live on EFRIS, ZRA Smart Invoice or EBM, and which are next?</li>
+    <li>What are the most common failure types now, and how are they detected?</li>
+    <li>Who owns master data (item classification, tax codes, customer PINs)?</li>
+    <li>What does on-call or month-end support look like for this role?</li>
+    <li>How do you hear about regulatory changes: KRA briefings, tax consultants, partners?</li>
+  </ul>
+</section>
+</div>
+{% endblock %}

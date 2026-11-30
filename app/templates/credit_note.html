@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Credit note for {{ inv.trd_invc_no }}{% endblock %}
+{% block content %}
+<header class="page-head"><div><a href="/invoices/{{ inv.id }}" class="muted">← {{ inv.trd_invc_no }}</a>
+  <h1>Credit note against {{ inv.trd_invc_no }}</h1>
+  <p class="muted">A validated invoice can never be edited or deleted. Corrections are made with a credit note
+    (<code>rcptTyCd = R</code>) that references the original invoice number.</p></div></header>
+
+<form method="post">
+<section class="card">
+  <table class="table">
+    <thead><tr><th>Item</th><th class="num">Invoiced</th><th class="num">Already credited</th><th class="num">Unit price</th><th class="num">Qty to credit</th></tr></thead>
+    <tbody>
+    {% for l in lines %}
+      {% set left = l.qty - credited.get(l.seq, 0) %}
+      <tr><td>{{ l.name }}</td><td class="num">{{ l.qty|qty }}</td><td class="num">{{ credited.get(l.seq, 0)|qty }}</td>
+        <td class="num">{{ l.prc|money }}</td>
+        <td class="num"><input class="num-in" type="number" name="qty_{{ l.seq }}" min="0" max="{{ left }}" step="any" placeholder="0" {{ 'disabled' if left <= 0 }}></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <div class="form-grid mt">
+    <label>Reason
+      <select name="reason" required><option value="">Choose…</option>
+        {% for k, v in REFUND_REASONS.items() %}<option value="{{ k }}">{{ k }} · {{ v }}</option>{% endfor %}
+      </select></label>
+  </div>
+</section>
+<div class="form-actions">
+  <a class="btn" href="/invoices/{{ inv.id }}">Cancel</a>
+  <button class="btn primary">Validate credit note with KRA</button>
+</div>
+</form>
+{% endblock %}

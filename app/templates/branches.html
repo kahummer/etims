@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Branches{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><h1>Branches &amp; devices</h1>
+  <p class="muted">Each branch (<code>bhfId</code>) is its own eTIMS device with its own key and invoice sequence.
+    Initialization (<code>selectInitOsdcInfo</code>) can be done only once per branch.</p></div>
+</header>
+<section class="card">
+<table class="table">
+  <thead><tr><th>bhfId</th><th>Branch</th><th>Device serial</th><th>CU serial (sdcId)</th><th>MRC no.</th><th>cmcKey</th><th>Next invoice</th><th></th></tr></thead>
+  <tbody>
+  {% for b in branches %}
+    <tr>
+      <td><code>{{ b.bhf_id }}</code></td>
+      <td><b>{{ b.name }}</b><div class="muted small">{{ b.address }}</div></td>
+      <td><code>{{ b.device_serial }}</code></td>
+      <td>{% if b.sdc_id %}<code>{{ b.sdc_id }}</code>{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td>{% if b.mrc_no %}<code>{{ b.mrc_no }}</code>{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td>{% if b.cmc_key %}<code>{{ b.cmc_key[:8] }}…</code>{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td>{{ b.next_invc_no }}</td>
+      <td class="right">
+        {% if b.cmc_key %}<span class="badge validated">Active</span>
+        {% else %}
+        <form method="post" action="/branches/{{ b.bhf_id }}/init"><button class="btn small primary">Initialize device</button></form>
+        {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</section>
+{% endblock %}

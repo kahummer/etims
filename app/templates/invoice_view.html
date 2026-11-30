@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% set is_cn = inv.doc_type == 'CREDIT_NOTE' %}
+{% block title %}{{ inv.trd_invc_no }}{% endblock %}
+{% block content %}
+<header class="page-head no-print">
+  <div><a href="/invoices" class="muted">← Invoices</a>
+    <h1>{{ 'Credit note' if is_cn else 'Tax invoice' }} {{ inv.trd_invc_no }}
+      <span class="badge {{ inv.status|lower }}">{{ inv.status|title }}</span></h1></div>
+  <div class="actions">
+    {% if inv.status == 'VALIDATED' %}
+      <button class="btn" onclick="window.print()">Print / Save PDF</button>
+      {% if not is_cn %}<a class="btn" href="/invoices/{{ inv.id }}/credit-note">Issue credit note</a>{% endif %}
+    {% elif inv.status in ('QUEUED', 'PENDING') %}
+      <form method="post" action="/invoices/{{ inv.id }}/submit"><button class="btn primary">Send to KRA now</button></form>
+    {% endif %}
+  </div>
+</header>
+
+<div class="doc-layout">
+<article class="doc {{ 'invalid' if inv.status != 'VALIDATED' }}">
+  {% if inv.status != 'VALIDATED' %}<div class="watermark">NOT VALIDATED BY KRA · NOT A VALID TAX INVOICE</div>{% endif %}
+  <div class="doc-head">
+    <div>
+      <div class="doc-logo">D&amp;S</div>
+      <div class="doc-company">{{ company.name }}</div>
+      <div>{{ branch.name }} branch · {{ branch.address }}</div>
+      <div>{{ company.phone }} · {{ company.email }}</div>
+      <div><b>KRA PIN:</b> {{ company.tin }}</div>
+    </div>
+    <div class="doc-title">
+      <div class="title">{{ 'CREDIT NOTE' if is_cn else 'TAX INVOICE' }}</div>
+      <table class="meta">
+        <tr><th>Number</th><td>{{ inv.trd_invc_no }}</td></tr>
+        <tr><th>Date</th><td>{{ inv.cfm_dt|kradt }}</td></tr>
+        <tr><th>Payment</th><td>{{ PAYMENT_TYPES[inv.pmt_ty_cd] }}</td></tr>
+        {% if is_cn %}
+        <tr><th>Original invoice</th><td><a href="/invoices/{{ org.id }}">{{ org.trd_invc_no }}</a></td></tr>
+        <tr><th>Original CU no.</th><td>{{ org.sdc_id }}/{{ org.rcpt_no }}</td></tr>
+        <tr><th>Reason</th><td>{{ REFUND_REASONS[inv.refund_reason] }}</td></tr>
+        {% endif %}
+      </table>
+    </div>
+  </div>
+
+  <div class="bill-to">
+    <div class="label">Bill to</div>
+    <div class="name">{{ inv.cust_name }}</div>
+    {% if customer and customer.address %}<div>{{ customer.address }}</div>{% endif %}
+    <div><b>Buyer KRA PIN:</b> {{ inv.cust_pin or 'Not provided' }}</div>
+  </div>
+
+  <table class="doc-lines">
+    <thead><tr><th>#</th><th>Item code</th><th>Description</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Disc.</th><th>Tax</th><th class="num">Amount</th></tr></thead>
+    <tbody>
+    {% for l in lines %}
+      <tr><td>{{ l.seq }}</td><td class="mono">{{ l.item_cd }}</td><td>{{ l.name }}</td><td class="num">{{ l.qty|qty }}</td>
+        <td class="num">{{ l.prc|money }}</td><td class="num">{{ l.dc_amt|money if l.dc_amt else '' }}</td>
+        <td>{{ l.tax_ty_cd }}</td><td class="num">{{ l.tot_amt|money }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+
+  <div class="doc-bottom">
+    <table class="tax-summary">
+      <thead><tr><th>Tax</th><th>Rate</th><th class="num">Taxable amount</th><th class="num">Tax</th></tr></thead>
+      <tbody>
+      {% for code, (label, rate) in TAX_TYPES.items() %}
+        {% if breakdown['taxblAmt' ~ code] %}
+        <tr><td>{{ code }} · {{ label }}</td><td>{{ rate }}%</td><td class="num">{{ breakdown['taxblAmt' ~ code]|money }}</td><td class="num">{{ breakdown['taxAmt' ~ code]|money }}</td></tr>
+        {% endif %}
+      {% endfor %}
+      </tbody>
+    </table>
+    <table class="grand-totals">
+      <tr><th>Total excl. tax</th><td>{{ (inv.tot_amt - inv.tot_tax_amt)|money }}</td></tr>
+      <tr><th>Total tax</th><td>{{ inv.tot_tax_amt|money }}</td></tr>
+      <tr class="grand"><th>{{ 'Total credited' if is_cn else 'Total' }} KES</th><td>{{ inv.tot_amt|money }}</td></tr>
+    </table>
+  </div>
+
+  <div class="etims-block">
+    <div class="etims-fields">
+      <div class="etims-title">eTIMS · Control Unit information</div>
+      {% if inv.status == 'VALIDATED' %}
+      <table>
+        <tr><th>CU serial no.</th><td>{{ inv.sdc_id }}</td></tr>
+        <tr><th>CU invoice no.</th><td>{{ inv.sdc_id }}/{{ inv.rcpt_no }}</td></tr>
+        <tr><th>Internal data</th><td>{{ inv.intrl_data }}</td></tr>
+        <tr><th>Receipt signature</th><td>{{ inv.rcpt_sign }}</td></tr>
+        <tr><th>CU date &amp; time</th><td>{{ inv.kra_dt|kradt }}</td></tr>
+        <tr><th>MRC no.</th><td>{{ inv.mrc_no }}</td></tr>
+      </table>
+      {% else %}
+      <p>This document has not been validated by KRA and must not be issued to the customer.</p>
+      {% endif %}
+    </div>
+    {% if qr_svg %}<a class="qr" href="{{ verify_url }}" target="_blank" title="Verify on KRA">{{ qr_svg }}<span>Scan to verify</span></a>{% endif %}
+  </div>
+  <div class="doc-foot">Thank you for your business. Goods once sold are subject to our terms of sale.</div>
+</article>
+
+<aside class="side no-print">
+  <section class="card">
+    <h2>KRA status</h2>
+    {% if inv.status == 'VALIDATED' %}
+      <p class="ok-text">✓ Validated and signed by KRA.</p>
+      <p><a href="{{ verify_url }}" target="_blank">Open the verification page →</a></p>
+    {% elif inv.status == 'QUEUED' %}
+      <p class="warn-text">KRA could not be reached. The invoice number is reserved and the same payload will be resent automatically.</p>
+      <p class="muted small">{{ inv.error }}</p>
+    {% elif inv.status == 'REJECTED' %}
+      <p class="bad-text">KRA rejected this document:</p><pre class="err">{{ inv.error }}</pre>
+    {% endif %}
+    <dl class="kv">
+      <dt>invcNo</dt><dd>{{ inv.invc_no }}</dd>
+      <dt>Branch (bhfId)</dt><dd>{{ inv.bhf_id }}</dd>
+      <dt>Attempts</dt><dd>{{ inv.attempts }}</dd>
+    </dl>
+  </section>
+  {% if credit_notes %}
+  <section class="card">
+    <h2>Credit notes</h2>
+    <ul class="plain">{% for c in credit_notes %}
+      <li><a href="/invoices/{{ c.id }}">{{ c.trd_invc_no }}</a> · KES {{ c.tot_amt|money }} <span class="badge {{ c.status|lower }}">{{ c.status|title }}</span></li>{% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+  {% if payload %}
+  <section class="card">
+    <details><summary><b>Payload sent to KRA</b> <span class="muted small">saveTrnsSalesOsdc</span></summary>
+      <pre class="json">{{ payload }}</pre></details>
+  </section>
+  {% endif %}
+</aside>
+</div>
+{% endblock %}

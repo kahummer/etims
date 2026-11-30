@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% block title %}New invoice{% endblock %}
+{% block content %}
+<header class="page-head"><div><h1>New tax invoice</h1>
+  <p class="muted">Prices include tax. On save the invoice is sent to KRA (<code>saveTrnsSalesOsdc</code>) and only issued once KRA signs it.</p></div></header>
+
+{% if ready_branches == 0 or registered_items == 0 %}
+<section class="card setup notice">
+  <div>
+    <h2>Connect to KRA before invoicing</h2>
+    <p class="muted">KRA only accepts invoices from a branch whose device has been initialized
+      ({{ ready_branches }}/{{ branches|length }} done) and for items registered with KRA
+      ({{ registered_items }}/{{ items|length }} done). Until then, branches and items are greyed out below.</p>
+  </div>
+  <div class="actions">
+    <form method="post" action="/setup/quick"><input type="hidden" name="next" value="/invoices/new">
+      <button class="btn primary">Set everything up now</button></form>
+    <a class="btn" href="/branches">Do it step by step</a>
+  </div>
+</section>
+{% endif %}
+
+<form method="post" action="/invoices" id="inv-form">
+<section class="card">
+  <div class="form-grid">
+    <label>Branch
+      <select name="bhf_id">{% for b in branches %}
+        <option value="{{ b.bhf_id }}" {{ 'disabled' if not b.cmc_key }}>{{ b.bhf_id }} · {{ b.name }}{{ ' (not initialized)' if not b.cmc_key }}</option>{% endfor %}
+      </select></label>
+    <label>Customer
+      <select name="customer_id" id="customer">
+        <option value="">Walk-in / no PIN (B2C)</option>
+        {% for c in customers %}<option value="{{ c.id }}">{{ c.name }}{{ ' · ' ~ c.pin if c.pin }}</option>{% endfor %}
+      </select></label>
+    <label id="walkin">Walk-in name (optional)<input name="walk_in_name" placeholder="Walk-in customer"></label>
+    <label>Payment<select name="pmt_ty_cd">{% for k, v in PAYMENT_TYPES.items() %}<option value="{{ k }}" {{ 'selected' if k == '02' }}>{{ v }}</option>{% endfor %}</select></label>
+  </div>
+</section>
+
+<section class="card">
+  <table class="table lines">
+    <thead><tr><th style="width:38%">Item</th><th>Tax</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Disc %</th><th class="num">Amount</th><th></th></tr></thead>
+    <tbody id="lines"></tbody>
+  </table>
+  <button type="button" class="btn small" id="add-line">+ Add line</button>
+
+  <div class="totals">
+    <table id="breakdown"></table>
+  </div>
+</section>
+
+<div class="form-actions sticky">
+  <a href="/invoices" class="btn">Cancel</a>
+  <button class="btn primary" id="submit">Validate with KRA &amp; issue</button>
+</div>
+</form>
+
+<template id="line-tpl">
+  <tr>
+    <td><select name="item_id" class="item" required>
+      <option value="">Choose item…</option>
+      {% for i in items %}<option value="{{ i.id }}" {{ 'disabled' if not i.kra_registered }}>{{ i.name }}{{ ' (not registered)' if not i.kra_registered }}</option>{% endfor %}
+    </select></td>
+    <td class="taxcell">—</td>
+    <td><input name="qty" type="number" min="0.001" step="any" value="1" class="num-in qty" required></td>
+    <td><input name="prc" type="number" min="0" step="0.01" class="num-in prc" required></td>
+    <td><input name="dc_rt" type="number" min="0" max="100" step="any" value="0" class="num-in dc"></td>
+    <td class="num amt">0.00</td>
+    <td><button type="button" class="icon-btn remove" title="Remove">✕</button></td>
+  </tr>
+</template>
+
+<script>
+const ITEMS = {{ items_json }};
+const RATES = {A: 0, B: 16, C: 0, D: 0, E: 8};
+const LABELS = {% raw %}{A: 'A · Exempt', B: 'B · VAT 16%', C: 'C · Zero-rated', D: 'D · Non-VAT', E: 'E · VAT 8%'}{% endraw %};
+const fmt = n => n.toLocaleString('en-KE', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
+const body = document.getElementById('lines');
+
+function addLine() {
+  const row = document.getElementById('line-tpl').content.firstElementChild.cloneNode(true);
+  body.appendChild(row);
+  row.querySelector('.item').addEventListener('change', e => {
+    const it = ITEMS[e.target.value];
+    row.querySelector('.prc').value = it ? it.price.toFixed(2) : '';
+    recalc();
+  });
+  row.querySelectorAll('input').forEach(i => i.addEventListener('input', recalc));
+  row.querySelector('.remove').addEventListener('click', () => { row.remove(); recalc(); });
+}
+
+function recalc() {
+  const cats = {};
+  let total = 0, vat = 0;
+  body.querySelectorAll('tr').forEach(row => {
+    const it = ITEMS[row.querySelector('.item').value];
+    const qty = parseFloat(row.querySelector('.qty').value) || 0;
+    const prc = parseFloat(row.querySelector('.prc').value) || 0;
+    const dc = parseFloat(row.querySelector('.dc').value) || 0;
+    const sply = r2(qty * prc), taxbl = r2(sply - r2(sply * dc / 100));
+    row.querySelector('.amt').textContent = fmt(taxbl);
+    row.querySelector('.taxcell').innerHTML = it ? `<span class="tax tax-${it.tax}">${it.tax}</span>` : '—';
+    if (!it) return;
+    const t = r2(taxbl * RATES[it.tax] / (100 + RATES[it.tax]));
+    cats[it.tax] = cats[it.tax] || {taxbl: 0, tax: 0};
+    cats[it.tax].taxbl += taxbl; cats[it.tax].tax += t;
+    total += taxbl; vat += t;
+  });
+  const rows = Object.keys(cats).sort().map(c =>
+    `<tr><td>${LABELS[c]}</td><td class="num">${fmt(cats[c].taxbl)}</td><td class="num">${fmt(cats[c].tax)}</td></tr>`).join('');
+  document.getElementById('breakdown').innerHTML =
+    `<tr class="muted"><th>Tax category</th><th class="num">Taxable</th><th class="num">Tax</th></tr>${rows}
+     <tr class="sum"><td>Total excl. tax</td><td colspan="2" class="num">${fmt(total - vat)}</td></tr>
+     <tr class="sum"><td>Total tax</td><td colspan="2" class="num">${fmt(vat)}</td></tr>
+     <tr class="grand"><td>Total KES</td><td colspan="2" class="num">${fmt(total)}</td></tr>`;
+}
+
+document.getElementById('add-line').addEventListener('click', addLine);
+document.getElementById('customer').addEventListener('change', e => {
+  document.getElementById('walkin').style.display = e.target.value ? 'none' : '';
+});
+document.getElementById('inv-form').addEventListener('submit', () => {
+  const b = document.getElementById('submit'); b.disabled = true; b.textContent = 'Sending to KRA…';
+});
+addLine(); recalc();
+</script>
+{% endblock %}

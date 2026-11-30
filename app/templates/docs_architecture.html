@@ -1,0 +1,624 @@
+{% extends "base.html" %}
+{% block title %}Architecture &amp; docs{% endblock %}
+{% block content %}
+<div class="docs">
+<header class="page-head">
+  <div>
+    <h1>Architecture &amp; documentation</h1>
+    <p class="lede">How the ERP side, the eTIMS middleware and KRA fit together: the pieces, the calls between them,
+      what happens when things fail, and what would change in production.</p>
+  </div>
+</header>
+
+<ul class="toc">
+  <li><a href="#overview">Overview</a></li>
+  <li><a href="#context">System context</a></li>
+  <li><a href="#modules">Modules</a></li>
+  <li><a href="#onboarding">Onboarding calls</a></li>
+  <li><a href="#sequence">Invoice sequence</a></li>
+  <li><a href="#lifecycle">Invoice lifecycle</a></li>
+  <li><a href="#data">Data model</a></li>
+  <li><a href="#api">OSCU API reference</a></li>
+  <li><a href="#errors">Failure handling</a></li>
+  <li><a href="#tax">Tax maths</a></li>
+  <li><a href="#config">Configuration</a></li>
+  <li><a href="#production">Production design</a></li>
+  <li><a href="#glossary">Glossary</a></li>
+</ul>
+
+<!-- ============================================================ overview -->
+<section class="card" id="overview">
+  <h2>Overview</h2>
+  <p>Kenyan VAT-registered businesses must send every sale to KRA's <b>eTIMS</b> (electronic Tax Invoice Management
+    System) before issuing the invoice. KRA checks it, signs it and returns a Control Unit (CU) invoice number, a
+    receipt signature and the data for a QR code that anyone can scan to confirm the invoice is real.</p>
+  <p>This demo is a small ERP plus the integration layer that sits between it and KRA. It has three parts:</p>
+  <ul>
+    <li><b>ERP front end</b> (<code>app/main.py</code> + <code>app/templates/</code>): branches, items, customers,
+      invoices, credit notes and the printable A4 invoice.</li>
+    <li><b>Middleware</b> (<code>app/services.py</code>, <code>app/etims_client.py</code>, <code>app/tax.py</code>):
+      turns ERP records into OSCU JSON, calls KRA, sorts errors into <i>retry</i> or <i>reject</i>, queues invoices
+      during outages and logs every call.</li>
+    <li><b>Simulated KRA</b> (<code>app/kra_mock.py</code>): the same endpoints, headers and response envelope as the
+      OSCU API, with its own database. It validates, signs and serves the QR verification page.</li>
+  </ul>
+  <div class="callout">The middleware reaches the mock over real HTTP at <code>{{ kra_base_url }}</code>. Pointing
+    <code>KRA_BASE_URL</code> at the KRA sandbox is the only code-free change needed to test against KRA.</div>
+</section>
+
+<!-- ============================================================ context -->
+<section class="card" id="context">
+  <h2>1 · System context</h2>
+  <p>Who talks to what. Everything on the left runs in one Python process; KRA (or its mock) is a separate system
+    with its own records.</p>
+  <figure class="diagram"><div class="scroll">
+  <svg class="dg" viewBox="0 0 960 410" role="img" aria-labelledby="ctx-t">
+    <title id="ctx-t">System context: staff use the web UI; middleware calls the KRA eTIMS API; buyers verify by QR code</title>
+    <defs><marker id="ah-ctx" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5b6b7d"/></marker></defs>
+
+    <!-- groups -->
+    <rect class="group" x="220" y="20" width="400" height="300" rx="10"/>
+    <text class="tg" x="234" y="40">DAVIS &amp; SHIRTLIFF · ONE FASTAPI PROCESS</text>
+    <rect class="group" x="720" y="20" width="220" height="380" rx="10"/>
+    <text class="tg" x="734" y="40">KRA (MOCK OR SANDBOX)</text>
+
+    <!-- actors -->
+    <rect class="box" x="20" y="60" width="170" height="54" rx="8"/>
+    <text class="tt" x="105" y="83" text-anchor="middle">Sales / finance staff</text>
+    <text class="ts" x="105" y="100" text-anchor="middle">web browser</text>
+    <rect class="box" x="20" y="330" width="170" height="56" rx="8"/>
+    <text class="tt" x="105" y="354" text-anchor="middle">Buyer or auditor</text>
+    <text class="ts" x="105" y="371" text-anchor="middle">phone camera</text>
+
+    <!-- ERP side -->
+    <rect class="box erp" x="240" y="60" width="170" height="54" rx="8"/>
+    <text class="tt" x="325" y="83" text-anchor="middle">Web UI</text>
+    <text class="ts" x="325" y="100" text-anchor="middle">main.py · Jinja pages</text>
+    <rect class="box erp" x="430" y="60" width="170" height="54" rx="8"/>
+    <text class="tt" x="515" y="83" text-anchor="middle">Retry worker</text>
+    <text class="ts" x="515" y="100" text-anchor="middle">asyncio task · every {{ retry_seconds }} s</text>
+    <rect class="box erp" x="240" y="145" width="360" height="64" rx="8"/>
+    <text class="tt" x="420" y="167" text-anchor="middle">eTIMS middleware</text>
+    <text class="ts" x="420" y="184" text-anchor="middle">services.py: rules, payloads, queue · tax.py: VAT</text>
+    <text class="ts" x="420" y="199" text-anchor="middle">etims_client.py: HTTP, errors, audit log</text>
+    <rect class="box store" x="240" y="245" width="360" height="56" rx="8"/>
+    <text class="tt" x="420" y="268" text-anchor="middle">data/erp.db (SQLite)</text>
+    <text class="ts" x="420" y="285" text-anchor="middle">branches · items · customers · invoices · invoice_lines · api_log</text>
+
+    <!-- KRA side -->
+    <rect class="box kra" x="735" y="135" width="190" height="84" rx="8"/>
+    <text class="tt" x="830" y="160" text-anchor="middle">eTIMS OSCU API</text>
+    <text class="ts tm" x="830" y="178" text-anchor="middle">POST /etims-api/&lt;endpoint&gt;</text>
+    <text class="ts" x="830" y="196" text-anchor="middle">validates · numbers · signs</text>
+    <rect class="box store" x="735" y="245" width="190" height="56" rx="8"/>
+    <text class="tt" x="830" y="268" text-anchor="middle">data/kra_mock.db</text>
+    <text class="ts" x="830" y="285" text-anchor="middle">taxpayers · devices · items · sales</text>
+    <rect class="box kra" x="735" y="330" width="190" height="56" rx="8"/>
+    <text class="tt" x="830" y="354" text-anchor="middle">Invoice checker</text>
+    <text class="ts tm" x="830" y="371" text-anchor="middle">GET /verify?Data=…</text>
+
+    <!-- arrows -->
+    <line class="ln" x1="190" y1="87" x2="238" y2="87" marker-end="url(#ah-ctx)"/>
+    <line class="ln" x1="325" y1="114" x2="325" y2="143" marker-end="url(#ah-ctx)"/>
+    <line class="ln" x1="515" y1="114" x2="515" y2="143" marker-end="url(#ah-ctx)"/>
+    <line class="ln" x1="420" y1="209" x2="420" y2="243" marker-end="url(#ah-ctx)"/>
+    <text class="tl" x="428" y="230">reads/writes, audit log</text>
+    <line class="ln" x1="600" y1="165" x2="733" y2="165" marker-end="url(#ah-ctx)"/>
+    <text class="tl" x="667" y="157" text-anchor="middle">JSON request</text>
+    <line class="ln dash" x1="733" y1="195" x2="602" y2="195" marker-end="url(#ah-ctx)"/>
+    <text class="tl" x="667" y="213" text-anchor="middle">signed receipt</text>
+    <line class="ln" x1="830" y1="219" x2="830" y2="243" marker-end="url(#ah-ctx)"/>
+    <line class="ln" x1="190" y1="358" x2="733" y2="358" marker-end="url(#ah-ctx)"/>
+    <text class="tl" x="460" y="350" text-anchor="middle">scans the QR code printed on the invoice</text>
+  </svg></div>
+  <figcaption>Every request carries the <code>tin</code>, <code>bhfId</code> and (after device initialisation)
+    <code>cmcKey</code> headers. KRA keeps its own copy of each sale, so the QR check never depends on the ERP.</figcaption>
+  </figure>
+</section>
+
+<!-- ============================================================ modules -->
+<section class="card" id="modules">
+  <h2>2 · Modules and dependencies</h2>
+  <figure class="diagram"><div class="scroll">
+  <svg class="dg" viewBox="0 0 960 330" role="img" aria-labelledby="mod-t">
+    <title id="mod-t">Python module dependencies</title>
+    <defs><marker id="ah-mod" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5b6b7d"/></marker></defs>
+
+    <rect class="box" x="100" y="20" width="200" height="60" rx="8"/>
+    <text class="tt" x="200" y="45" text-anchor="middle">templates/ · static/</text>
+    <text class="ts" x="200" y="63" text-anchor="middle">pages, A4 print CSS</text>
+    <rect class="box erp" x="380" y="20" width="200" height="60" rx="8"/>
+    <text class="tt" x="480" y="45" text-anchor="middle">main.py</text>
+    <text class="ts" x="480" y="63" text-anchor="middle">routes · retry worker · QR SVG</text>
+    <rect class="box" x="760" y="20" width="180" height="60" rx="8"/>
+    <text class="tt" x="850" y="45" text-anchor="middle">config.py</text>
+    <text class="ts" x="850" y="63" text-anchor="middle">env vars, company</text>
+
+    <rect class="box erp" x="380" y="130" width="200" height="64" rx="8"/>
+    <text class="tt" x="480" y="155" text-anchor="middle">services.py</text>
+    <text class="ts" x="480" y="173" text-anchor="middle">business rules · state changes</text>
+    <rect class="box kra" x="760" y="130" width="180" height="64" rx="8"/>
+    <text class="tt" x="850" y="155" text-anchor="middle">kra_mock.py</text>
+    <text class="ts" x="850" y="173" text-anchor="middle">simulated OSCU + /verify</text>
+
+    <rect class="box" x="100" y="250" width="180" height="60" rx="8"/>
+    <text class="tt" x="190" y="275" text-anchor="middle">tax.py</text>
+    <text class="ts" x="190" y="293" text-anchor="middle">VAT per line, A–E totals</text>
+    <rect class="box store" x="330" y="250" width="180" height="60" rx="8"/>
+    <text class="tt" x="420" y="275" text-anchor="middle">db.py</text>
+    <text class="ts" x="420" y="293" text-anchor="middle">schema, seed data</text>
+    <rect class="box erp" x="560" y="250" width="180" height="60" rx="8"/>
+    <text class="tt" x="650" y="275" text-anchor="middle">etims_client.py</text>
+    <text class="ts" x="650" y="293" text-anchor="middle">headers · resultCd · logging</text>
+
+    <line class="ln" x1="380" y1="50" x2="302" y2="50" marker-end="url(#ah-mod)"/>
+    <text class="tl" x="341" y="42" text-anchor="middle">renders</text>
+    <line class="ln" x1="760" y1="50" x2="582" y2="50" marker-end="url(#ah-mod)"/>
+    <text class="tl" x="671" y="42" text-anchor="middle">settings</text>
+    <line class="ln" x1="480" y1="80" x2="480" y2="128" marker-end="url(#ah-mod)"/>
+    <line class="ln" x1="580" y1="72" x2="758" y2="145" marker-end="url(#ah-mod)"/>
+    <text class="tl" x="680" y="98">mounts at /kra</text>
+    <line class="ln" x1="420" y1="194" x2="200" y2="248" marker-end="url(#ah-mod)"/>
+    <line class="ln" x1="460" y1="194" x2="430" y2="248" marker-end="url(#ah-mod)"/>
+    <line class="ln" x1="540" y1="194" x2="630" y2="248" marker-end="url(#ah-mod)"/>
+    <line class="ln dash" x1="740" y1="278" x2="845" y2="196" marker-end="url(#ah-mod)"/>
+    <text class="tl" x="804" y="258">HTTP POST</text>
+  </svg></div>
+  <figcaption>Solid arrows are Python imports or calls; the dashed arrow is a network call. <code>kra_mock.py</code>
+    also reuses <code>tax.py</code>, so KRA recomputes every line and rejects an invoice whose amounts differ by a cent.
+    Tests swap the network for an in-process ASGI transport (<code>create_app(in_process_kra=True)</code>).</figcaption>
+  </figure>
+  <table class="table">
+    <thead><tr><th>File</th><th>Responsibility</th><th>Key functions</th></tr></thead>
+    <tbody>
+      <tr><td><code>app/main.py</code></td><td>Web routes, background retry worker, QR rendering, app factory</td><td><code>create_app()</code>, <code>lifespan()</code></td></tr>
+      <tr><td><code>app/services.py</code></td><td>Device init, item registration, PIN lookup, invoice and credit note rules, payload builder, retry queue</td><td><code>submit_invoice()</code>, <code>build_sale_payload()</code>, <code>retry_queue()</code></td></tr>
+      <tr><td><code>app/etims_client.py</code></td><td>One place for HTTP: headers, timeouts, <code>resultCd</code> checks, masking <code>cmcKey</code> in logs</td><td><code>EtimsClient.call()</code>, <code>KRAUnavailable</code>, <code>KRARejected</code></td></tr>
+      <tr><td><code>app/tax.py</code></td><td>Decimal VAT maths, code tables (tax types, payment types, refund reasons)</td><td><code>compute_line()</code>, <code>summarize()</code></td></tr>
+      <tr><td><code>app/db.py</code></td><td>SQLite schema and demo seed data</td><td><code>init_db()</code></td></tr>
+      <tr><td><code>app/kra_mock.py</code></td><td>Simulated KRA: authentication, validation, numbering, signing, verification page, outage switch</td><td><code>create_kra_app()</code></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ============================================================ onboarding -->
+<section class="card" id="onboarding">
+  <h2>3 · Onboarding: the calls in order</h2>
+  <p>Before the first sale, each branch device and each product must be known to KRA. Each step depends on the one before it.</p>
+  <div class="flow-steps">
+    <div><code>selectInitOsdcInfo</code><br>Once per branch device. Sends PIN, branch ID and device serial; KRA returns the
+      <b>cmcKey</b>, CU serial (<code>sdcId</code>) and MRC number. A second call is refused.</div>
+    <div><code>saveItem</code><br>Once per product or service: item code (<code>KE</code> + type + units + sequence),
+      classification code and tax type. Unregistered items can't be invoiced.</div>
+    <div><code>selectCustomer</code><br>Optional, per buyer. Confirms a buyer PIN exists and returns the registered
+      name, so B2B invoices carry a valid PIN.</div>
+    <div><code>saveTrnsSalesOsdc</code><br>Every sale (<code>rcptTyCd=S</code>) and credit note (<code>R</code>).
+      KRA returns the receipt number, signature and internal data.</div>
+  </div>
+</section>
+
+<!-- ============================================================ sequence -->
+<section class="card" id="sequence">
+  <h2>4 · Raising an invoice: request sequence</h2>
+  <figure class="diagram"><div class="scroll">
+  <svg class="dg" viewBox="0 0 960 676" role="img" aria-labelledby="seq-t">
+    <title id="seq-t">Sequence diagram for creating and validating an invoice</title>
+    <defs><marker id="ah-seq" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5b6b7d"/></marker></defs>
+
+    <!-- lifelines -->
+    <g>
+      <line class="life" x1="70" y1="54" x2="70" y2="550"/>
+      <line class="life" x1="230" y1="54" x2="230" y2="550"/>
+      <line class="life" x1="400" y1="54" x2="400" y2="550"/>
+      <line class="life" x1="560" y1="54" x2="560" y2="550"/>
+      <line class="life" x1="720" y1="54" x2="720" y2="550"/>
+      <line class="life" x1="880" y1="54" x2="880" y2="550"/>
+    </g>
+    <rect class="box" x="10" y="10" width="120" height="44" rx="7"/>
+    <text class="tt" x="70" y="30" text-anchor="middle">Staff</text><text class="ts" x="70" y="45" text-anchor="middle">browser</text>
+    <rect class="box erp" x="165" y="10" width="130" height="44" rx="7"/>
+    <text class="tt" x="230" y="30" text-anchor="middle">Web UI</text><text class="ts" x="230" y="45" text-anchor="middle">main.py</text>
+    <rect class="box erp" x="335" y="10" width="130" height="44" rx="7"/>
+    <text class="tt" x="400" y="30" text-anchor="middle">Services</text><text class="ts" x="400" y="45" text-anchor="middle">services.py</text>
+    <rect class="box store" x="495" y="10" width="130" height="44" rx="7"/>
+    <text class="tt" x="560" y="30" text-anchor="middle">ERP database</text><text class="ts" x="560" y="45" text-anchor="middle">erp.db</text>
+    <rect class="box erp" x="655" y="10" width="130" height="44" rx="7"/>
+    <text class="tt" x="720" y="30" text-anchor="middle">EtimsClient</text><text class="ts" x="720" y="45" text-anchor="middle">etims_client.py</text>
+    <rect class="box kra" x="815" y="10" width="130" height="44" rx="7"/>
+    <text class="tt" x="880" y="30" text-anchor="middle">KRA eTIMS</text><text class="ts" x="880" y="45" text-anchor="middle">OSCU API</text>
+
+    <!-- messages -->
+    <line class="ln" x1="70" y1="80" x2="228" y2="80" marker-end="url(#ah-seq)"/><text class="tl" x="78" y="74">POST /invoices</text>
+    <line class="ln" x1="230" y1="114" x2="398" y2="114" marker-end="url(#ah-seq)"/><text class="tl tm" x="238" y="108">create_invoice()</text>
+    <path class="ln" d="M400,140 h30 v16 h-28" marker-end="url(#ah-seq)"/><text class="tl" x="438" y="152">compute VAT per line</text>
+    <line class="ln" x1="400" y1="182" x2="558" y2="182" marker-end="url(#ah-seq)"/><text class="tl" x="408" y="176">INSERT invoice · PENDING</text>
+    <line class="ln" x1="230" y1="216" x2="398" y2="216" marker-end="url(#ah-seq)"/><text class="tl tm" x="238" y="210">submit_invoice()</text>
+    <line class="ln" x1="400" y1="250" x2="558" y2="250" marker-end="url(#ah-seq)"/><text class="tl" x="408" y="244">save payload, attempts+1</text>
+    <line class="ln" x1="400" y1="284" x2="718" y2="284" marker-end="url(#ah-seq)"/><text class="tl tm" x="408" y="278">call("saveTrnsSalesOsdc")</text>
+    <line class="ln" x1="720" y1="318" x2="878" y2="318" marker-end="url(#ah-seq)"/><text class="tl" x="728" y="312">POST · tin, bhfId, cmcKey</text>
+    <rect class="box kra" x="800" y="332" width="150" height="40" rx="6"/>
+    <text class="tl" x="875" y="349" text-anchor="middle">auth → fields → items →</text>
+    <text class="tl" x="875" y="364" text-anchor="middle">totals → number + sign</text>
+    <line class="ln dash" x1="880" y1="396" x2="722" y2="396" marker-end="url(#ah-seq)"/><text class="tl" x="728" y="390">000 + rcptNo, rcptSign</text>
+    <line class="ln" x1="720" y1="430" x2="562" y2="430" marker-end="url(#ah-seq)"/><text class="tl" x="574" y="424">INSERT api_log</text>
+    <line class="ln dash" x1="720" y1="464" x2="402" y2="464" marker-end="url(#ah-seq)"/><text class="tl" x="408" y="458">receipt data</text>
+    <line class="ln" x1="400" y1="498" x2="558" y2="498" marker-end="url(#ah-seq)"/><text class="tl" x="408" y="492">status = VALIDATED</text>
+    <line class="ln dash" x1="230" y1="532" x2="72" y2="532" marker-end="url(#ah-seq)"/><text class="tl" x="78" y="526">invoice page + QR</text>
+
+    <!-- alt frame -->
+    <rect class="box future" x="20" y="566" width="920" height="96" rx="6"/>
+    <rect class="hdr" x="21" y="567" width="44" height="20" rx="4"/>
+    <text class="tt" x="43" y="581" text-anchor="middle">alt</text>
+    <text x="80" y="598"><tspan class="tt">[timeout / HTTP 5xx / network]</tspan><tspan class="tl" dx="8">KRAUnavailable → QUEUED: watermarked; the retry worker resends with the same invcNo and payload</tspan></text>
+    <line class="sep" x1="20" y1="614" x2="940" y2="614" stroke-dasharray="4 4"/>
+    <text x="80" y="640"><tspan class="tt">[resultCd ≠ 000]</tspan><tspan class="tl" dx="8">KRARejected → REJECTED: KRA's message is shown; fix the data, then “Send to KRA now”</tspan></text>
+  </svg></div>
+  <figcaption>The invoice number is reserved and the row committed <i>before</i> the call to KRA, so a crash or
+    timeout can never produce two different invoices with one number. The exact payload is stored and reused on resend,
+    so KRA sees an identical request and returns the original receipt instead of a duplicate.</figcaption>
+  </figure>
+</section>
+
+<!-- ============================================================ lifecycle -->
+<section class="card" id="lifecycle">
+  <h2>5 · Invoice lifecycle</h2>
+  <figure class="diagram"><div class="scroll">
+  <svg class="dg" viewBox="0 0 960 300" role="img" aria-labelledby="st-t">
+    <title id="st-t">Invoice status state machine</title>
+    <defs><marker id="ah-st" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5b6b7d"/></marker></defs>
+
+    <circle cx="40" cy="130" r="9" fill="#18212d"/>
+    <rect class="box" x="90" y="105" width="150" height="50" rx="25"/>
+    <text class="tt" x="165" y="135" text-anchor="middle">PENDING</text>
+    <rect class="box ok" x="420" y="25" width="170" height="50" rx="25"/>
+    <text class="tt" x="505" y="55" text-anchor="middle">VALIDATED</text>
+    <rect class="box warn" x="420" y="125" width="170" height="50" rx="25"/>
+    <text class="tt" x="505" y="155" text-anchor="middle">QUEUED</text>
+    <rect class="box bad" x="420" y="225" width="170" height="50" rx="25"/>
+    <text class="tt" x="505" y="255" text-anchor="middle">REJECTED</text>
+    <rect class="box future" x="740" y="18" width="200" height="56" rx="8"/>
+    <text class="tt" x="840" y="42" text-anchor="middle">Credit note</text>
+    <text class="ts" x="840" y="60" text-anchor="middle">new document, rcptTyCd = R</text>
+
+    <line class="ln" x1="49" y1="130" x2="88" y2="130" marker-end="url(#ah-st)"/>
+    <line class="ln" x1="240" y1="118" x2="418" y2="55" marker-end="url(#ah-st)"/>
+    <text class="tl" x="262" y="74">resultCd 000</text>
+    <line class="ln" x1="240" y1="135" x2="418" y2="150" marker-end="url(#ah-st)"/>
+    <text class="tl" x="290" y="132">timeout / 5xx</text>
+    <line class="ln" x1="240" y1="146" x2="418" y2="248" marker-end="url(#ah-st)"/>
+    <text class="tl" x="268" y="222">resultCd ≠ 000</text>
+    <line class="ln" x1="505" y1="125" x2="505" y2="77" marker-end="url(#ah-st)"/>
+    <text class="tl" x="514" y="105">retry worker</text>
+    <line class="ln" x1="505" y1="175" x2="505" y2="223" marker-end="url(#ah-st)"/>
+    <text class="tl" x="514" y="204">rejected on resend</text>
+    <path class="ln" d="M590,250 H665 V62 H592" marker-end="url(#ah-st)"/>
+    <text class="tl" x="674" y="150">“Send to KRA now”</text>
+    <text class="tl" x="674" y="165">after fixing master data</text>
+    <line class="ln" x1="590" y1="40" x2="738" y2="40" marker-end="url(#ah-st)"/>
+    <text class="tl" x="604" y="32">issue credit note</text>
+  </svg></div>
+  <figcaption>Only <b>VALIDATED</b> documents are tax invoices; the others print with a "not a valid tax invoice"
+    watermark. A validated invoice is never edited: corrections go through a credit note that references
+    <code>orgInvcNo</code> and can't exceed the quantities sold.</figcaption>
+  </figure>
+</section>
+
+<!-- ============================================================ data -->
+<section class="card" id="data">
+  <h2>6 · Data model</h2>
+  <figure class="diagram"><div class="scroll">
+  <svg class="dg" viewBox="0 0 960 410" role="img" aria-labelledby="er-t">
+    <title id="er-t">Entity relationship diagram of erp.db and kra_mock.db</title>
+    <defs><marker id="ah-er" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5b6b7d"/></marker></defs>
+
+    <!-- branches -->
+    <rect class="box erp" x="20" y="20" width="200" height="160" rx="6"/>
+    <rect class="hdr" x="21" y="21" width="198" height="24" rx="5"/>
+    <text class="tt" x="30" y="38">branches</text>
+    <text class="tm" x="30" y="62">bhf_id PK</text><text class="tm" x="30" y="80">name, address</text>
+    <text class="tm" x="30" y="98">device_serial</text><text class="tm" x="30" y="116">cmc_key</text>
+    <text class="tm" x="30" y="134">sdc_id, mrc_no</text><text class="tm" x="30" y="152">next_invc_no</text>
+    <text class="tm" x="30" y="170">initialized_at</text>
+
+    <!-- customers -->
+    <rect class="box erp" x="20" y="230" width="200" height="106" rx="6"/>
+    <rect class="hdr" x="21" y="231" width="198" height="24" rx="5"/>
+    <text class="tt" x="30" y="248">customers</text>
+    <text class="tm" x="30" y="272">id PK</text><text class="tm" x="30" y="290">pin UNIQUE</text>
+    <text class="tm" x="30" y="308">name, phone, email</text><text class="tm" x="30" y="326">kra_verified</text>
+
+    <!-- invoices -->
+    <rect class="box erp" x="300" y="20" width="220" height="286" rx="6"/>
+    <rect class="hdr" x="301" y="21" width="218" height="24" rx="5"/>
+    <text class="tt" x="310" y="38">invoices</text>
+    <text class="tm" x="310" y="62">id PK</text>
+    <text class="tm" x="310" y="80">bhf_id FK, invc_no</text>
+    <text class="ts" x="310" y="96">UNIQUE (bhf_id, invc_no)</text>
+    <text class="tm" x="310" y="116">trd_invc_no</text>
+    <text class="tm" x="310" y="134">doc_type INVOICE | CREDIT_NOTE</text>
+    <text class="tm" x="310" y="152">org_invoice_id FK (self)</text>
+    <text class="tm" x="310" y="170">customer_id FK, cust_pin</text>
+    <text class="tm" x="310" y="188">status, error, attempts</text>
+    <text class="tm" x="310" y="206">tot_taxbl_amt, tot_tax_amt</text>
+    <text class="tm" x="310" y="224">payload_json</text>
+    <text class="tm" x="310" y="242">rcpt_no, rcpt_sign</text>
+    <text class="tm" x="310" y="260">intrl_data, sdc_id, mrc_no</text>
+    <text class="tm" x="310" y="278">cfm_dt, kra_dt</text>
+    <text class="tm" x="310" y="296">refund_reason</text>
+
+    <!-- lines -->
+    <rect class="box erp" x="600" y="20" width="170" height="194" rx="6"/>
+    <rect class="hdr" x="601" y="21" width="168" height="24" rx="5"/>
+    <text class="tt" x="610" y="38">invoice_lines</text>
+    <text class="tm" x="610" y="62">id PK</text><text class="tm" x="610" y="80">invoice_id FK</text>
+    <text class="tm" x="610" y="98">seq</text><text class="tm" x="610" y="116">item_cd, name</text>
+    <text class="tm" x="610" y="134">qty, prc, dc_rt</text><text class="tm" x="610" y="152">tax_ty_cd</text>
+    <text class="tm" x="610" y="170">taxbl_amt, tax_amt</text><text class="tm" x="610" y="188">tot_amt</text>
+    <text class="tm" x="610" y="206">org_seq</text>
+
+    <!-- items -->
+    <rect class="box erp" x="600" y="250" width="170" height="142" rx="6"/>
+    <rect class="hdr" x="601" y="251" width="168" height="24" rx="5"/>
+    <text class="tt" x="610" y="268">items</text>
+    <text class="tm" x="610" y="292">id PK</text><text class="tm" x="610" y="310">item_cd UNIQUE</text>
+    <text class="tm" x="610" y="328">item_cls_cd</text><text class="tm" x="610" y="346">tax_ty_cd</text>
+    <text class="tm" x="610" y="364">unit_price</text><text class="tm" x="610" y="382">kra_registered</text>
+
+    <!-- api_log -->
+    <rect class="box store" x="800" y="20" width="140" height="176" rx="6"/>
+    <rect class="hdr" x="801" y="21" width="138" height="24" rx="5"/>
+    <text class="tt" x="810" y="38">api_log</text>
+    <text class="tm" x="810" y="62">id, ts</text><text class="tm" x="810" y="80">endpoint</text>
+    <text class="tm" x="810" y="98">bhf_id</text><text class="tm" x="810" y="116">http_status</text>
+    <text class="tm" x="810" y="134">result_cd, msg</text><text class="tm" x="810" y="152">duration_ms</text>
+    <text class="tm" x="810" y="170">request_json</text><text class="tm" x="810" y="188">response_json</text>
+
+    <!-- kra side -->
+    <rect class="box kra" x="800" y="250" width="140" height="142" rx="6"/>
+    <rect class="hdr" x="801" y="251" width="138" height="24" rx="5"/>
+    <text class="tt" x="810" y="268">kra_mock.db</text>
+    <text class="tm" x="810" y="292">taxpayers</text><text class="tm" x="810" y="310">devices (cmc_key)</text>
+    <text class="tm" x="810" y="328">items</text><text class="tm" x="810" y="346">sales (signed)</text>
+    <text class="ts" x="810" y="372">KRA's own records,</text><text class="ts" x="810" y="386">separate from ERP</text>
+
+    <!-- relations -->
+    <line class="ln" x1="220" y1="80" x2="298" y2="80" marker-end="url(#ah-er)"/>
+    <text class="tl" x="259" y="72" text-anchor="middle">1 : n</text>
+    <line class="ln" x1="220" y1="290" x2="298" y2="170" marker-end="url(#ah-er)"/>
+    <text class="tl" x="228" y="306">1 : n</text>
+    <line class="ln" x1="520" y1="80" x2="598" y2="80" marker-end="url(#ah-er)"/>
+    <text class="tl" x="559" y="72" text-anchor="middle">1 : n</text>
+    <path class="ln" d="M520,146 h40 v20 h-38" marker-end="url(#ah-er)"/>
+    <text class="tl" x="566" y="162">self</text>
+    <line class="ln dash" x1="685" y1="214" x2="685" y2="248" marker-end="url(#ah-er)"/>
+    <text class="tl" x="692" y="236">item_cd</text>
+  </svg></div>
+  <figcaption>Invoice lines copy the item details at the time of sale, so later price or name changes don't alter
+    issued invoices. <code>org_invoice_id</code> links a credit note to the invoice it corrects, and
+    <code>org_seq</code> links each credited line to the original line. <code>api_log</code> is written by
+    <code>EtimsClient</code> for every call, with <code>cmcKey</code> masked.</figcaption>
+  </figure>
+</section>
+
+<!-- ============================================================ API -->
+<section class="card" id="api">
+  <h2>7 · OSCU API reference (as used here)</h2>
+  <p>All calls are <code>POST {{ kra_base_url }}/&lt;endpoint&gt;</code> with a JSON body. Interactive docs for the
+    mock: <a href="/kra/docs" target="_blank" rel="noopener">/kra/docs</a>.</p>
+  <h3>Headers</h3>
+  <table class="table">
+    <thead><tr><th>Header</th><th>Value</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td><code>tin</code></td><td>Seller KRA PIN</td><td>From <code>COMPANY_TIN</code></td></tr>
+      <tr><td><code>bhfId</code></td><td>Branch ID, e.g. <code>00</code> for HQ</td><td>One device per branch</td></tr>
+      <tr><td><code>cmcKey</code></td><td>Communication key from <code>selectInitOsdcInfo</code></td><td>Secret; required on every call after initialisation</td></tr>
+    </tbody>
+  </table>
+  <h3>Response envelope</h3>
+<pre class="json">{
+  "resultCd": "000",              // "000" = success; anything else = refused
+  "resultMsg": "It is succeeded",
+  "resultDt": "20261201101500",   // yyyyMMddHHmmss
+  "data": {
+    "rcptNo": 42, "totRcptNo": 42,
+    "intrlData": "Q4ZK…", "rcptSign": "M3XH7QY2…",
+    "sdcId": "KRACU0100000001", "mrcNo": "KRAMW202612010001",
+    "vsdcRcptPbctDate": "20261201101500"
+  }
+}</pre>
+  <h3>Endpoints</h3>
+  <table class="table">
+    <thead><tr><th>Endpoint</th><th>When</th><th>Key request fields</th><th>Key response fields</th></tr></thead>
+    <tbody>
+      <tr><td><code>selectInitOsdcInfo</code></td><td>Branch setup (once)</td><td><code>tin, bhfId, dvcSrlNo</code></td><td><code>cmcKey, sdcId, mrcNo</code></td></tr>
+      <tr><td><code>selectCodeList</code></td><td>Sync code tables</td><td>(none)</td><td><code>clsList</code>: tax types, payment types, refund reasons</td></tr>
+      <tr><td><code>selectCustomer</code></td><td>Verify a buyer PIN</td><td><code>custmTin</code></td><td><code>custList[].taxprNm</code></td></tr>
+      <tr><td><code>saveItem</code></td><td>New or changed product</td><td><code>itemCd, itemClsCd, taxTyCd, pkgUnitCd, qtyUnitCd, dftPrc</code></td><td>(none)</td></tr>
+      <tr><td><code>selectItemList</code></td><td>Check registered items</td><td>(none)</td><td><code>itemList</code></td></tr>
+      <tr><td><code>saveTrnsSalesOsdc</code></td><td>Every sale and credit note</td><td><code>invcNo, orgInvcNo, rcptTyCd, pmtTyCd, cfmDt, totTaxblAmt, totTaxAmt, totAmt, taxblAmtA–E, taxAmtA–E, itemList[]</code></td><td><code>rcptNo, rcptSign, intrlData, sdcId, mrcNo</code></td></tr>
+    </tbody>
+  </table>
+  <div class="callout warn">Non-<code>000</code> result codes in the mock (<code>001</code>, <code>901</code>,
+    <code>902</code>, <code>910</code>, <code>924</code>) are illustrative. Check the current KRA OSCU specification
+    for the real list before relying on specific codes.</div>
+</section>
+
+<!-- ============================================================ errors -->
+<section class="card" id="errors">
+  <h2>8 · Failure handling</h2>
+  <p>The key decision is whether a failure is worth retrying. <code>EtimsClient</code> makes that call once, so the
+    rest of the code only handles two exceptions.</p>
+  <table class="table">
+    <thead><tr><th>Failure</th><th>Detected as</th><th>Invoice status</th><th>What happens next</th></tr></thead>
+    <tbody>
+      <tr><td>Network down, DNS, TLS, timeout (15 s)</td><td><code>httpx.HTTPError</code> → <code>KRAUnavailable</code></td><td><span class="badge queued">QUEUED</span></td><td>Watermarked copy; retry worker resends every {{ retry_seconds }} s in invoice order</td></tr>
+      <tr><td>KRA HTTP 5xx</td><td><code>KRAUnavailable</code></td><td><span class="badge queued">QUEUED</span></td><td>Same as above</td></tr>
+      <tr><td>Validation error (bad PIN, unregistered item, totals off)</td><td><code>resultCd ≠ 000</code> → <code>KRARejected</code></td><td><span class="badge rejected">REJECTED</span></td><td>KRA message shown; fix master data, then <i>Send to KRA now</i></td></tr>
+      <tr><td>Bad or missing <code>cmcKey</code></td><td><code>KRARejected</code> (901)</td><td><span class="badge rejected">REJECTED</span></td><td>Re-initialise or restore the key; needs support</td></tr>
+      <tr><td>Response lost after KRA accepted it</td><td>Timeout → <code>QUEUED</code></td><td><span class="badge queued">QUEUED</span></td><td>Resend of the identical payload returns the original receipt (idempotent), not a duplicate</td></tr>
+      <tr><td>Same <code>invcNo</code>, different content</td><td><code>KRARejected</code> (924)</td><td><span class="badge rejected">REJECTED</span></td><td>Points to a numbering bug; investigate before resending</td></tr>
+    </tbody>
+  </table>
+  <p>Every call, success or not, lands in the <a href="/api-log">KRA API log</a> with the request, response, HTTP
+    status, result code and duration.</p>
+</section>
+
+<!-- ============================================================ tax -->
+<section class="card" id="tax">
+  <h2>9 · Tax maths</h2>
+  <p>Prices are VAT-inclusive. Following the OSCU spec samples, <code>taxblAmt</code> is the tax-inclusive amount and
+    <code>taxAmt</code> is the tax inside it. Tax is rounded per line (half-up, to the cent) using <code>Decimal</code>,
+    and header totals are the exact sum of the lines.</p>
+<pre class="json">tax = taxblAmt × rate ÷ (100 + rate)
+
+Borehole pump, 1 × 98,500.00, type B (16%)
+  splyAmt  = 98,500.00
+  taxblAmt = 98,500.00
+  taxAmt   = 98,500 × 16 ÷ 116 = 13,586.21
+  net      = 84,913.79</pre>
+  <table class="table">
+    <thead><tr><th>Code</th><th>Meaning</th><th class="num">Rate</th></tr></thead>
+    <tbody>
+      {% for code, (label, rate) in TAX_TYPES.items() %}
+      <tr><td><span class="tax tax-{{ code }}">{{ code }}</span></td><td>{{ label }}</td><td class="num">{{ rate }}%</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<!-- ============================================================ config -->
+<section class="card" id="config">
+  <h2>10 · Configuration and routes</h2>
+  <table class="table">
+    <thead><tr><th>Environment variable</th><th>Default</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td><code>PORT</code></td><td><code>8000</code></td><td>HTTP port</td></tr>
+      <tr><td><code>KRA_BASE_URL</code></td><td><code>http://127.0.0.1:$PORT/kra/etims-api</code></td><td>OSCU API base; set to the KRA sandbox URL to leave the mock</td></tr>
+      <tr><td><code>KRA_VERIFY_URL</code></td><td><code>http://127.0.0.1:$PORT/kra/verify</code></td><td>Base URL encoded in invoice QR codes</td></tr>
+      <tr><td><code>COMPANY_TIN</code></td><td><code>P051100000D</code> (fictitious)</td><td>Seller PIN sent in the <code>tin</code> header</td></tr>
+      <tr><td><code>RETRY_INTERVAL_SECONDS</code></td><td><code>20</code></td><td>How often queued invoices are resent</td></tr>
+      <tr><td><code>ETIMS_DATA_DIR</code></td><td><code>./data</code></td><td>Where the two SQLite files live</td></tr>
+    </tbody>
+  </table>
+  <h3>Web routes</h3>
+  <table class="table">
+    <thead><tr><th>Route</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td><code>GET /</code></td><td>Dashboard, KPIs, outage switch</td></tr>
+      <tr><td><code>GET /branches</code>, <code>POST /branches/{id}/init</code></td><td>Device initialisation</td></tr>
+      <tr><td><code>GET /items</code>, <code>POST /items/{id}/register</code>, <code>POST /items/register-all</code></td><td>Item master and KRA registration</td></tr>
+      <tr><td><code>GET /customers</code>, <code>POST /customers/lookup</code></td><td>Customers and PIN lookup</td></tr>
+      <tr><td><code>GET /invoices/new</code>, <code>POST /invoices</code></td><td>Raise and submit an invoice</td></tr>
+      <tr><td><code>GET /invoices/{id}</code>, <code>POST /invoices/{id}/submit</code></td><td>View, print, resend</td></tr>
+      <tr><td><code>GET|POST /invoices/{id}/credit-note</code></td><td>Credit notes</td></tr>
+      <tr><td><code>POST /queue/retry</code>, <code>POST /demo/outage</code></td><td>Manual retry; simulate outage</td></tr>
+      <tr><td><code>GET /api-log</code></td><td>Audit trail of KRA calls</td></tr>
+      <tr><td><code>/kra/*</code></td><td>Mock KRA (API, <code>/kra/docs</code>, <code>/kra/verify</code>)</td></tr>
+      <tr><td><code>/api-docs</code></td><td>Swagger UI for the app's own routes</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ============================================================ production -->
+<section class="card" id="production">
+  <h2>11 · Production design (proposed, not built)</h2>
+  <p>The demo puts everything in one process. A real rollout across Davis &amp; Shirtliff's ERP and regional
+    subsidiaries would split it up like this.</p>
+  <figure class="diagram"><div class="scroll">
+  <svg class="dg" viewBox="0 0 960 380" role="img" aria-labelledby="prod-t">
+    <title id="prod-t">Proposed production architecture</title>
+    <defs><marker id="ah-prod" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5b6b7d"/></marker></defs>
+
+    <rect class="box erp" x="20" y="30" width="190" height="74" rx="8"/>
+    <text class="tt" x="115" y="55" text-anchor="middle">Dynamics 365 BC / NAV</text>
+    <text class="ts" x="115" y="72" text-anchor="middle">AL extension subscribes to</text>
+    <text class="ts" x="115" y="87" text-anchor="middle">sales posting events</text>
+    <rect class="box erp" x="20" y="135" width="190" height="56" rx="8"/>
+    <text class="tt" x="115" y="159" text-anchor="middle">POS · e-commerce</text>
+    <text class="ts" x="115" y="176" text-anchor="middle">other sales channels</text>
+    <rect class="box" x="20" y="310" width="190" height="56" rx="8"/>
+    <text class="tt" x="115" y="334" text-anchor="middle">Finance &amp; IT support</text>
+    <text class="ts" x="115" y="351" text-anchor="middle">email · Teams · SMS alerts</text>
+
+    <rect class="box erp" x="270" y="30" width="190" height="74" rx="8"/>
+    <text class="tt" x="365" y="55" text-anchor="middle">Integration API</text>
+    <text class="ts" x="365" y="72" text-anchor="middle">validate · map · reserve</text>
+    <text class="ts" x="365" y="87" text-anchor="middle">invoice number</text>
+    <rect class="box warn" x="270" y="140" width="190" height="64" rx="8"/>
+    <text class="tt" x="365" y="166" text-anchor="middle">Durable queue</text>
+    <text class="ts" x="365" y="184" text-anchor="middle">outbox table or message bus</text>
+    <rect class="box erp" x="270" y="240" width="190" height="64" rx="8"/>
+    <text class="tt" x="365" y="266" text-anchor="middle">Sender workers</text>
+    <text class="ts" x="365" y="284" text-anchor="middle">retry + backoff · in order</text>
+
+    <rect class="box store" x="520" y="30" width="190" height="74" rx="8"/>
+    <text class="tt" x="615" y="55" text-anchor="middle">SQL database</text>
+    <text class="ts" x="615" y="72" text-anchor="middle">documents, payloads,</text>
+    <text class="ts" x="615" y="87" text-anchor="middle">receipts, audit log</text>
+    <rect class="box store" x="520" y="140" width="190" height="64" rx="8"/>
+    <text class="tt" x="615" y="166" text-anchor="middle">Secrets vault</text>
+    <text class="ts" x="615" y="184" text-anchor="middle">cmcKey per branch</text>
+    <rect class="box" x="520" y="300" width="190" height="64" rx="8"/>
+    <text class="tt" x="615" y="326" text-anchor="middle">Monitoring</text>
+    <text class="ts" x="615" y="344" text-anchor="middle">queue age · reject rate · latency</text>
+
+    <rect class="box kra" x="760" y="30" width="180" height="180" rx="8"/>
+    <text class="tt" x="850" y="55" text-anchor="middle">Country adapters</text>
+    <text class="tl" x="850" y="85" text-anchor="middle">KRA eTIMS · Kenya</text>
+    <text class="tl" x="850" y="110" text-anchor="middle">URA EFRIS · Uganda</text>
+    <text class="tl" x="850" y="135" text-anchor="middle">ZRA Smart Invoice · Zambia</text>
+    <text class="tl" x="850" y="160" text-anchor="middle">RRA EBM · Rwanda</text>
+    <text class="ts" x="850" y="190" text-anchor="middle">one core, per-country mapping</text>
+
+    <line class="ln" x1="210" y1="67" x2="268" y2="67" marker-end="url(#ah-prod)"/>
+    <line class="ln" x1="210" y1="160" x2="268" y2="95" marker-end="url(#ah-prod)"/>
+    <line class="ln" x1="460" y1="67" x2="518" y2="67" marker-end="url(#ah-prod)"/>
+    <line class="ln" x1="365" y1="104" x2="365" y2="138" marker-end="url(#ah-prod)"/>
+    <line class="ln" x1="365" y1="204" x2="365" y2="238" marker-end="url(#ah-prod)"/>
+    <line class="ln" x1="460" y1="255" x2="518" y2="192" marker-end="url(#ah-prod)"/>
+    <text class="tl" x="496" y="236">key</text>
+    <line class="ln" x1="460" y1="272" x2="848" y2="212" marker-end="url(#ah-prod)"/>
+    <text class="tl" x="640" y="232">HTTPS</text>
+    <line class="ln" x1="460" y1="292" x2="518" y2="322" marker-end="url(#ah-prod)"/>
+    <line class="ln" x1="520" y1="338" x2="212" y2="338" marker-end="url(#ah-prod)"/>
+    <text class="tl" x="366" y="330" text-anchor="middle">alerts</text>
+  </svg></div>
+  <figcaption>The ERP never calls the tax authority directly: posting writes to an outbox in the same transaction, so a
+    document can't be posted without being queued. Workers own retries, so a KRA outage never blocks the till.</figcaption>
+  </figure>
+  <h3>Gaps between the demo and production</h3>
+  <table class="table">
+    <thead><tr><th>Area</th><th>Demo</th><th>Production</th></tr></thead>
+    <tbody>
+      <tr><td>Storage</td><td>SQLite, one process</td><td>SQL Server or PostgreSQL with backups; the ERP database where possible</td></tr>
+      <tr><td>Secrets</td><td><code>cmcKey</code> in plain text</td><td>Key vault or BC Isolated Storage; never logged</td></tr>
+      <tr><td>Retries</td><td>In-process task, fixed interval</td><td>Separate worker service, exponential backoff, dead-letter after N attempts</td></tr>
+      <tr><td>Monitoring</td><td>API log page and dashboard counts</td><td>Metrics and alerts: oldest queued invoice, rejections per hour, KRA latency, device key errors</td></tr>
+      <tr><td>Reconciliation</td><td>None</td><td>Daily report: ERP posted documents vs KRA-validated receipts, per branch</td></tr>
+      <tr><td>Scope</td><td>Sales, credit notes, items, PIN lookup</td><td>Add purchases (<code>selectTrnsPurchaseSalesList</code>, <code>insertTrnsPurchase</code>), stock (<code>insertStockIO</code>, <code>saveStockMaster</code>), imports, code-list sync</td></tr>
+      <tr><td>Security</td><td>No login</td><td>SSO, roles (cashier, finance, admin), TLS everywhere, audit of who resent what</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ============================================================ glossary -->
+<section class="card" id="glossary">
+  <h2>12 · Glossary</h2>
+  <table class="table">
+    <tbody>
+      <tr><td><b>eTIMS</b></td><td>KRA's electronic Tax Invoice Management System; replaced the hardware-based TIMS.</td></tr>
+      <tr><td><b>OSCU / VSCU</b></td><td>Online Sales Control Unit (each sale sent online, in real time) and Virtual Sales Control Unit (software the taxpayer runs, suited to high volumes). This demo follows the OSCU model.</td></tr>
+      <tr><td><b>PIN / TIN</b></td><td>KRA taxpayer identification number, e.g. <code>P051234567X</code>.</td></tr>
+      <tr><td><b>bhfId</b></td><td>Branch ID registered with KRA; <code>00</code> is head office.</td></tr>
+      <tr><td><b>cmcKey</b></td><td>Communication key issued on device initialisation; authenticates later calls.</td></tr>
+      <tr><td><b>SDC ID / CU serial</b></td><td>The control unit identifier printed on invoices (<code>sdcId</code>).</td></tr>
+      <tr><td><b>MRC number</b></td><td>Machine registration code of the device.</td></tr>
+      <tr><td><b>CU invoice number</b></td><td><code>sdcId/rcptNo</code>: the number KRA assigns, printed on the invoice.</td></tr>
+      <tr><td><b>rcptSign, intrlData</b></td><td>Receipt signature and internal data returned by KRA; the signature goes into the QR code.</td></tr>
+      <tr><td><b>rcptTyCd</b></td><td><code>S</code> = sale, <code>R</code> = credit note (refund).</td></tr>
+      <tr><td><b>Tax types A–E</b></td><td>A exempt, B 16%, C zero-rated, D non-VAT, E 8%.</td></tr>
+    </tbody>
+  </table>
+</section>
+</div>
+{% endblock %}

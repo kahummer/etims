@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Customers{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><h1>Customers</h1>
+  <p class="muted">B2B buyers need their KRA PIN on the invoice to claim input VAT. PINs are checked against KRA (<code>selectCustomer</code>).</p></div>
+</header>
+
+<section class="card">
+<table class="table">
+  <thead><tr><th>Name</th><th>KRA PIN</th><th>Phone</th><th>Email</th><th>Location</th><th>PIN status</th></tr></thead>
+  <tbody>
+  {% for c in customers %}
+  <tr>
+    <td><b>{{ c.name }}</b></td>
+    <td>{% if c.pin %}<code>{{ c.pin }}</code>{% else %}<span class="muted">—</span>{% endif %}</td>
+    <td>{{ c.phone or '' }}</td><td>{{ c.email or '' }}</td><td>{{ c.address or '' }}</td>
+    <td>
+      {% if not c.pin %}<span class="muted">No PIN (B2C)</span>
+      {% elif c.kra_verified %}<span class="badge validated">Verified</span>
+      {% else %}<form method="post" action="/customers/{{ c.id }}/verify"><button class="btn small">Verify with KRA</button></form>{% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</section>
+
+<section class="card">
+  <h2>Add customer</h2>
+  <form method="post" action="/customers" class="form-grid">
+    <label>KRA PIN
+      <div class="inline"><input name="pin" id="pin" placeholder="P051555777R" maxlength="11">
+      <button type="button" class="btn small" id="lookup">Look up</button></div>
+      <span class="hint" id="lookup-result">Try P051555777R or A001234567Z</span>
+    </label>
+    <label>Name<input name="name" id="cname" required></label>
+    <label>Phone<input name="phone"></label>
+    <label>Email<input name="email" type="email"></label>
+    <label>Location<input name="address"></label>
+    <div class="form-actions"><button class="btn primary">Save customer</button></div>
+  </form>
+</section>
+<script>
+document.getElementById('lookup').addEventListener('click', async () => {
+  const out = document.getElementById('lookup-result');
+  const pin = document.getElementById('pin').value.trim();
+  if (!pin) { out.textContent = 'Enter a PIN first.'; return; }
+  out.textContent = 'Asking KRA…';
+  const res = await fetch('/customers/lookup', {method: 'POST', body: new URLSearchParams({pin})});
+  const data = await res.json();
+  if (data.ok) { out.textContent = '✓ ' + data.name; out.className = 'hint ok'; document.getElementById('cname').value = data.name; }
+  else { out.textContent = '✕ ' + data.error; out.className = 'hint bad'; }
+});
+</script>
+{% endblock %}

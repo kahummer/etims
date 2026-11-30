@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}KRA API log{% endblock %}
+{% block content %}
+<header class="page-head"><div><h1>KRA API log</h1>
+  <p class="muted">Every call the middleware makes to eTIMS, with the exact request and response. Keep this as your audit trail.</p></div></header>
+{% if not rows %}
+<section class="card"><p class="empty">No calls yet. Initialize a branch to make the first one.</p></section>
+{% else %}
+<div class="log-layout">
+  <section class="card log-list">
+    <table class="table">
+      <thead><tr><th>Time</th><th>Endpoint</th><th>bhf</th><th>Result</th><th class="num">ms</th></tr></thead>
+      <tbody>
+      {% for r in rows %}
+      <tr class="clickable {{ 'selected' if selected and selected.id == r.id }}" onclick="location='/api-log?id={{ r.id }}'">
+        <td class="small">{{ r.ts[11:] }}</td><td><code>{{ r.endpoint }}</code></td><td>{{ r.bhf_id }}</td>
+        <td>{% if r.result_cd == '000' %}<span class="badge validated">000</span>
+            {% elif r.result_cd %}<span class="badge rejected">{{ r.result_cd }}</span>
+            {% else %}<span class="badge queued">{{ r.http_status or 'ERR' }}</span>{% endif %}</td>
+        <td class="num">{{ r.duration_ms }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% if selected %}
+  <section class="card log-detail">
+    <h2><code>POST /{{ selected.endpoint }}</code></h2>
+    <p class="muted small">{{ selected.ts }} · HTTP {{ selected.http_status or '—' }} · {{ selected.result_msg or '' }}</p>
+    <h3>Request</h3><pre class="json">{{ selected.request_json }}</pre>
+    <h3>Response</h3><pre class="json">{{ selected.response_json or '(no response)' }}</pre>
+  </section>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

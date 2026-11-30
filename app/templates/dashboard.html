@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><h1>Dashboard</h1><p class="muted">Every sale is validated by KRA in real time before the invoice is issued.</p></div>
+  <a class="btn primary" href="/invoices/new">+ New invoice</a>
+</header>
+
+{% if setup.branches == 0 or setup.items == 0 %}
+<section class="card setup">
+  <h2>Get set up (once per taxpayer)</h2>
+  <ol class="steps">
+    <li class="{{ 'done' if setup.branches }}"><b>Initialize a branch device.</b> KRA issues a <code>cmcKey</code> that signs every later call.
+      <a href="/branches">Branches ({{ setup.branches }}/{{ setup.branches_total }})</a></li>
+    <li class="{{ 'done' if setup.items }}"><b>Register items with KRA.</b> You can only invoice items KRA knows about.
+      <a href="/items">Items ({{ setup.items }}/{{ setup.items_total }})</a></li>
+    <li><b>Raise an invoice.</b> It's sent to KRA, signed and given a CU invoice number and QR code.</li>
+  </ol>
+  <form method="post" action="/setup/quick" class="mt"><button class="btn primary">Do steps 1 and 2 for me</button></form>
+</section>
+{% endif %}
+
+<section class="kpis">
+  <div class="kpi"><div class="label">Net sales today (incl. VAT)</div><div class="value">KES {{ stats.sales|money }}</div></div>
+  <div class="kpi"><div class="label">Tax reported to KRA today</div><div class="value">KES {{ stats.vat|money }}</div></div>
+  <div class="kpi"><div class="label">Validated documents today</div><div class="value">{{ stats.docs }}</div></div>
+  <a class="kpi {{ 'alert' if counts.get('QUEUED') }}" href="/invoices?status=QUEUED">
+    <div class="label">Queued (KRA unreachable)</div><div class="value">{{ counts.get('QUEUED', 0) }}</div></a>
+  <a class="kpi {{ 'alert' if counts.get('REJECTED') }}" href="/invoices?status=REJECTED">
+    <div class="label">Rejected by KRA</div><div class="value">{{ counts.get('REJECTED', 0) }}</div></a>
+</section>
+
+<div class="grid-2">
+  <section class="card">
+    <div class="card-head"><h2>Recent documents</h2><a href="/invoices">View all</a></div>
+    {% include "_invoice_table.html" with context %}
+  </section>
+
+  <section class="card">
+    <h2>Demo controls</h2>
+    <p class="muted">Show what happens when KRA's API goes down mid-trading: invoices are queued with their
+      numbers reserved, then resent automatically every few seconds once KRA is back.</p>
+    <form method="post" action="/demo/outage">
+      <input type="hidden" name="on" value="{{ '0' if outage else '1' }}">
+      <button class="btn {{ 'primary' if outage else 'danger' }}">
+        {{ 'Restore KRA connection' if outage else 'Simulate KRA outage' }}</button>
+    </form>
+    {% if counts.get('QUEUED') %}
+    <form method="post" action="/queue/retry" class="mt">
+      <button class="btn">Retry {{ counts.get('QUEUED') }} queued now</button>
+    </form>
+    {% endif %}
+    <hr>
+    <h3>Flow</h3>
+    <div class="flow">
+      <div>ERP / POS</div><span>→</span><div>Middleware<br><small>maps, queues, logs</small></div><span>→</span>
+      <div>KRA eTIMS<br><small>validates &amp; signs</small></div><span>→</span><div>Invoice<br><small>CU no. + QR</small></div>
+    </div>
+  </section>
+</div>
+{% endblock %}

@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Items{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><h1>Items</h1>
+  <p class="muted">Every product or service must be registered with KRA (<code>saveItem</code>) before it can appear on an invoice.
+    Item codes follow the KRA pattern <code>KE</code> + type + packaging unit + quantity unit + sequence.</p></div>
+  <form method="post" action="/items/register-all"><button class="btn primary">Register all with KRA</button></form>
+</header>
+
+<section class="card">
+<table class="table">
+  <thead><tr><th>Item code</th><th>Name</th><th>Category</th><th>Class code</th><th>Tax</th><th class="num">Price incl. tax</th><th>KRA</th></tr></thead>
+  <tbody>
+  {% for i in items %}
+  <tr>
+    <td><code>{{ i.item_cd }}</code></td>
+    <td>{{ i.name }}</td>
+    <td>{{ i.category }}</td>
+    <td><code>{{ i.item_cls_cd }}</code></td>
+    <td><span class="tax tax-{{ i.tax_ty_cd }}">{{ i.tax_ty_cd }}</span> {{ TAX_TYPES[i.tax_ty_cd][0] }}</td>
+    <td class="num">{{ i.unit_price|money }}</td>
+    <td>
+      {% if i.kra_registered %}<span class="badge validated">Registered</span>
+      {% else %}<form method="post" action="/items/{{ i.id }}/register"><button class="btn small">Register</button></form>{% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</section>
+
+<section class="card">
+  <h2>Add item</h2>
+  <form method="post" action="/items" class="form-grid">
+    <label>Name<input name="name" required placeholder="e.g. Pressure Tank 100L"></label>
+    <label>Category<input name="category" required placeholder="Accessories"></label>
+    <label>Type<select name="item_type"><option value="2">Finished product</option><option value="1">Raw material</option><option value="3">Service</option></select></label>
+    <label>Packaging unit<select name="pkg_unit_cd"><option value="NT">NT · Net</option><option value="BX">BX · Box</option><option value="CT">CT · Carton</option></select></label>
+    <label>Classification code<input name="item_cls_cd" required value="40151500"></label>
+    <label>Price incl. tax (KES)<input name="unit_price" type="number" step="0.01" min="0" required></label>
+    <label>Tax type<select name="tax_ty_cd">{% for k, v in TAX_TYPES.items() %}<option value="{{ k }}" {{ 'selected' if k == 'B' }}>{{ k }} · {{ v[0] }}</option>{% endfor %}</select></label>
+    <div class="form-actions"><button class="btn primary">Add item</button></div>
+  </form>
+</section>
+{% endblock %}

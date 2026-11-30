@@ -1,0 +1,21 @@
+{% set rows = recent if recent is defined else invoices %}
+{% if rows %}
+<table class="table">
+  <thead><tr><th>Number</th><th>Customer</th><th>Branch</th><th>Date</th><th class="num">Total (KES)</th><th>Status</th></tr></thead>
+  <tbody>
+  {% for i in rows %}
+    <tr class="clickable" onclick="location='/invoices/{{ i.id }}'">
+      <td><a href="/invoices/{{ i.id }}">{{ i.trd_invc_no }}</a>
+        {% if i.doc_type == 'CREDIT_NOTE' %}<span class="tag">Credit note</span>{% endif %}</td>
+      <td>{{ i.cust_name }}{% if i.cust_pin %}<div class="muted small">{{ i.cust_pin }}</div>{% endif %}</td>
+      <td>{{ i.bhf_id }}</td>
+      <td class="nowrap">{{ i.created_at|isodt }}</td>
+      <td class="num">{% if i.doc_type == 'CREDIT_NOTE' %}−{% endif %}{{ i.tot_amt|money }}</td>
+      <td><span class="badge {{ i.status|lower }}">{{ i.status|title }}</span></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">No documents yet. <a href="/invoices/new">Raise the first invoice</a>.</p>
+{% endif %}

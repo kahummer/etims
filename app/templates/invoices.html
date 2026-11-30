@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Invoices{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><h1>Invoices &amp; credit notes</h1></div>
+  <div class="actions">
+    {% if nav_queued %}<form method="post" action="/queue/retry"><button class="btn">Retry queued ({{ nav_queued }})</button></form>{% endif %}
+    <a class="btn primary" href="/invoices/new">+ New invoice</a>
+  </div>
+</header>
+<nav class="tabs">
+  {% for s, label in [('', 'All'), ('VALIDATED', 'Validated'), ('QUEUED', 'Queued'), ('REJECTED', 'Rejected')] %}
+  <a href="/invoices{{ '?status=' ~ s if s }}" class="{{ 'active' if status == s }}">{{ label }}</a>
+  {% endfor %}
+</nav>
+<section class="card">{% include "_invoice_table.html" with context %}</section>
+{% endblock %}
