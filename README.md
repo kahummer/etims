@@ -19,7 +19,7 @@ real HTTP, so moving to the KRA sandbox means changing one URL (see below).
 ### Quick start
 
 ```bash
-git clone <repo-url> etims && cd etims
+git clone https://github.com/kahummer/etims.git && cd etims
 ./run.sh                # creates .venv, installs requirements, starts http://127.0.0.1:8000
 ```
 
